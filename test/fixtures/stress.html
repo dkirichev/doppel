@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><title>Stress</title></head><body>
+<div id="a"></div><div id="b"></div><div id="c"></div><ul id="list"></ul><x-host id="xh"></x-host><template id="tpl"><p>t</p></template>
+<script>
+customElements.define('x-host', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<div id="sr"></div>'; } });
+const A = document.getElementById('a'), B = document.getElementById('b'), C = document.getElementById('c'), L = document.getElementById('list');
+const sr = document.getElementById('xh').shadowRoot.getElementById('sr');
+let n = 0;
+const rnd = (k) => Math.floor(Math.random() * k);
+function tick() {
+  for (let k = 0; k < 20; k++) {
+    n++;
+    switch (rnd(10)) {
+      case 0: { const e = document.createElement('span'); e.textContent = 'n' + n; [A, B, C][rnd(3)].append(e); break; }
+      case 1: { const p = [A, B, C][rnd(3)]; if (p.firstChild) [A, B, C][rnd(3)].append(p.firstChild); break; } // move
+      case 2: { const p = [A, B, C][rnd(3)]; const f = p.firstChild; if (f) { f.remove(); p.append(f); } break; } // remove + re-add same batch
+      case 3: { const p = [A, B, C][rnd(3)]; if (p.childNodes.length > 15) p.firstChild.remove(); break; }
+      case 4: { const p = [A, B, C][rnd(3)]; p.setAttribute('data-n', n); if (rnd(2)) p.removeAttribute('data-x'); else p.setAttribute('data-x', 'v' + n); break; }
+      case 5: { const s = document.querySelector('span'); if (s) s.firstChild.data = 'txt' + n; break; }
+      case 6: { L.innerHTML = Array.from({ length: rnd(8) }, (_, i) => `<li class="i${i}">${n}-${i}</li>`).join(''); break; }
+      case 7: { const e = document.createElement('b'); e.textContent = n; sr.append(e); if (sr.childNodes.length > 10) sr.firstChild.remove(); break; }
+      case 8: { const d = document.createElement('div'); d.innerHTML = '<i>x</i><i>y</i>'; A.append(d); d.firstChild.remove(); B.append(d.lastChild); d.remove(); break; } // detached churn
+      case 9: { const s = document.querySelector('#c span, #b span'); if (s) { const w = document.createElement('em'); s.replaceWith(w); w.append(s); } break; } // wrap
+    }
+  }
+}
+window.stressTimer = setInterval(tick, 5);
+</script></body></html>

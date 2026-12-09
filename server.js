@@ -107,10 +107,22 @@ function sendProxied(res, r) {
     'content-type': r.type || 'application/octet-stream',
     'content-length': r.body.length,
     'cache-control': 'private, max-age=300',
-    'access-control-allow-origin': '*',
-    'cross-origin-resource-policy': 'cross-origin',
+    'cross-origin-resource-policy': 'same-origin',
+    'x-content-type-options': 'nosniff',
   });
   res.end(r.body);
+}
+
+// Proxied responses are fetched with the user's real cookies, so only the mirror itself may ask
+// for them. Another website open in the same browser must never be able to read (or even
+// trigger) them. Fetch Metadata tells us who's asking; on plain-http LAN addresses browsers
+// don't send it, so fall back to the Referer (the mirror sends it to its own origin only).
+function fromMirror(req) {
+  const site = req.headers['sec-fetch-site'];
+  if (site) return site === 'same-origin' || site === 'none';
+  const ref = req.headers.referer;
+  if (!ref) return false;
+  try { return new URL(ref).host === req.headers.host; } catch { return false; }
 }
 
 // /__doppel/o/<base64url origin>/rest  ->  https://origin/rest
@@ -140,8 +152,9 @@ function bootstrap(res) {
     'cache-control': 'no-store',
     // Mirrored <script> tags and inline handlers stay in the DOM (identical to the real page)
     // but can never run: only the nonce'd mirror client is allowed to execute.
-    'content-security-policy': `script-src 'nonce-${nonce}'; worker-src 'self'; object-src 'none'`,
-    'referrer-policy': 'no-referrer',
+    'content-security-policy': `script-src 'nonce-${nonce}'; worker-src 'self'; object-src 'none'; frame-ancestors 'self'`,
+    'referrer-policy': 'same-origin',
+    'x-frame-options': 'SAMEORIGIN',
     'x-content-type-options': 'nosniff',
   });
   res.end(html);
@@ -151,8 +164,9 @@ function blankFrame(res) {
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    'content-security-policy': "script-src 'none'; object-src 'none'",
-    'referrer-policy': 'no-referrer',
+    'content-security-policy': "script-src 'none'; object-src 'none'; frame-ancestors 'self'",
+    'referrer-policy': 'same-origin',
+    'x-frame-options': 'SAMEORIGIN',
   });
   res.end('<!DOCTYPE html><html><head></head><body></body></html>');
 }
@@ -179,6 +193,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (p === '/__doppel/proxy') {
+      if (!fromMirror(req)) { res.writeHead(403); res.end(); return; }
       const target = url.searchParams.get('u') || '';
       let t;
       try { t = new URL(target); } catch { res.writeHead(400); res.end(); return; }
@@ -192,6 +207,7 @@ const server = http.createServer(async (req, res) => {
       const origin = decOrigin(slash < 0 ? rest : rest.slice(0, slash));
       if (!origin) { res.writeHead(404); res.end(); return; }
       if (isDocRequest(req)) { blankFrame(res); return; }
+      if (!fromMirror(req)) { res.writeHead(403); res.end(); return; }
       sendProxied(res, await hostFetch(origin + (slash < 0 ? '/' : rest.slice(slash)) + url.search, req.headers.accept));
       return;
     }
@@ -202,6 +218,7 @@ const server = http.createServer(async (req, res) => {
     if (kind === 'frame') { blankFrame(res); return; }
     const origin = topOrigin();
     if (!host || !origin) { res.writeHead(404); res.end(); return; }
+    if (!fromMirror(req)) { res.writeHead(403); res.end(); return; }
     sendProxied(res, await hostFetch(origin + p + url.search, req.headers.accept));
   } catch (e) {
     if (!res.headersSent) res.writeHead(500);

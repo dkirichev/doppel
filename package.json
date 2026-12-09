@@ -1,20 +1,25 @@
 {
-  "name": "tab-mirror",
+  "name": "doppel",
   "version": "1.0.0",
-  "description": "Mirror a real Chrome tab to a local web page where others can watch and control it.",
+  "description": "Mirror a real Chrome tab to localhost as an identical, interactive copy.",
   "main": "server.js",
+  "bin": { "doppel": "server.js" },
   "scripts": {
     "start": "node server.js",
     "lan": "node server.js --lan",
-    "test": "node test/e2e.mjs"
+    "test": "node test/e2e.mjs && REAL_WINDOW=1 node test/e2e.mjs",
+    "test:sites": "node test/sites.mjs",
+    "demo": "node test/host.mjs"
   },
+  "engines": { "node": ">=18" },
+  "keywords": ["chrome", "extension", "mirror", "co-browsing", "dom", "remote-control"],
   "license": "MIT",
   "dependencies": {
-    "ws": "^8.23.1"
+    "ws": "^8.18.3"
   },
   "devDependencies": {
-    "diff": "^9.0.0",
-    "pixelmatch": "^8.0.0",
+    "diff": "^8.0.2",
+    "pixelmatch": "^7.1.0",
     "pngjs": "^7.0.0",
     "puppeteer": "^24.43.1"
   }
