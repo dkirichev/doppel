@@ -6,7 +6,7 @@
   :root { --bg:#101116; --card:#181a22; --line:#2a2d3a; --fg:#eceef4; --dim:#8b90a3; --acc:#7c5cff; --ok:#2fd27f; --bad:#ff6b6b; }
   * { box-sizing: border-box; }
   body { margin: 0; width: 300px; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
-  .wrap { padding: 14px; display: grid; gap: 12px; }
+  .wrap { padding: 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: .2px; }
   .brand .dot { width: 18px; height: 18px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #b8a6ff, var(--acc) 60%); box-shadow: 9px 0 0 -2px #3d2f8f; }
   .tab { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }

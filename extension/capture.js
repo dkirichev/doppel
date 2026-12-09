@@ -424,6 +424,7 @@
       }
     }
     scrollQ.clear();
+    if (lastMediaKey && lastMediaKey !== '[]') pollMedia(); // canvas/video moved with the scroll
   }
 
   function deepActive() {
@@ -510,9 +511,14 @@
   // Periodic sweep for state with no events: programmatic value changes, CSSOM edits,
   // constructed stylesheets, late shadow roots, dialog/popover state, URL, media rects.
   const lastAdopted = new WeakMap();
+  let pollN = 0;
   function poll() {
     if (!alive) return;
     if (location.href !== lastUrl) { lastUrl = location.href; post({ t: 'url', url: lastUrl }); }
+    // Cheap every tick: the focused control (covers programmatic edits while someone types).
+    const act = deepActive();
+    if (act && /^(input|textarea|select)$/.test(act.localName)) queueValue(act);
+    if (pollN++ % 4) return; // the full sweep runs about once a second
     for (const root of roots) {
       if (root.nodeType === 11 && !root.host?.isConnected) { roots.delete(root); continue; }
       if (root.nodeType === 9 && root !== document && !root.defaultView) { roots.delete(root); continue; }
