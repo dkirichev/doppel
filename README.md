@@ -74,7 +74,9 @@ Chrome shows a "*Doppel started debugging this browser*" bar while sharing. That
 npm run lan          # = node server.js --lan
 ```
 
-The server prints addresses like `http://192.168.1.20:8787`. On plain-HTTP LAN addresses browsers don't allow service workers, so assets on *other* domains (CDNs) load directly from the internet instead of through your session. Public assets are fine, logged-in-only ones may not show. On `localhost` everything goes through your session.
+The server prints links like `http://192.168.1.20:8787/?k=3f9c…`. The `k` is an access key that changes every time the server starts. Without it, other devices get nothing. Opening the link once stores the key in that browser as a cookie.
+
+On plain-HTTP LAN addresses browsers don't allow service workers, so assets on *other* domains (CDNs) load directly from the internet instead of through your session. Public assets are fine, logged-in-only ones may not show. On `localhost` everything goes through your session.
 
 ## Security
 
@@ -82,13 +84,16 @@ The server prints addresses like `http://192.168.1.20:8787`. On plain-HTTP LAN a
 
 What Doppel does to keep it that way:
 
-- The server listens on `127.0.0.1` only, unless you pass `--lan`.
+- The server listens on `127.0.0.1` only. With `--lan`, other devices also need the per-run access key.
+- **Password fields are never sent.** Viewers see the right number of dots, never the value.
 - Requests whose `Host` isn't `localhost` or an IP address are rejected (blocks DNS rebinding).
 - The viewer WebSocket only accepts the mirror's own origin, so other websites you visit can't connect to it.
 - The asset proxy (which fetches with your cookies) only answers the mirror itself. Cross-site requests from other websites get `403`, and no CORS headers are ever sent.
-- The extension channel only accepts `chrome-extension://` origins from loopback.
+- The extension channel only accepts the Doppel extension itself (its ID is pinned in the manifest), from this computer.
+- In LAN mode, other devices can't use the proxy to reach addresses on your machine or network (router, dev servers, Docker…), except the shared page's own.
 - The mirror can't be framed by other sites (`frame-ancestors 'self'`).
-- None of the mirrored page's scripts can execute on `localhost`.
+- None of the mirrored page's scripts can execute on `localhost`, and nothing the proxy fetches can ever be rendered there as a page.
+- A mirror opened by *another website* (e.g. via `window.open`) can't steer the shared tab to a URL of its choosing.
 - Native dialogs (`alert`/`confirm`) and file pickers triggered by a viewer are handled so they never get stuck on the host screen. File pickers open on the viewer's side instead.
 
 ## What's mirrored, and what isn't
@@ -98,7 +103,10 @@ Works: regular pages, SPAs (React, Vue, Angular, Svelte…), web components with
 Known limits:
 
 - **Audio** plays only on the host computer.
-- **Cross-origin iframes:** the `<iframe>`'s `src` attribute points to a local path. That's the only place the mirrored DOM differs. Their contents are mirrored normally.
+- **Cross-origin iframes:** the `<iframe>`'s `src` attribute points to a local path (also for relative `src` values that a `<base>` element sends to another site). That's the only place the mirrored DOM differs. Their contents are mirrored normally.
+- **Password fields** show placeholder dots in the mirror (by design, see Security).
+- **Assets are fetched a second time**, by the extension, for the mirror. Single-use URLs (some signed download links) may have expired by then.
+- **Dialogs (`alert`/`confirm`)** caused by a viewer are accepted automatically. Ones the page opens on its own wait for someone at the real tab.
 - **Canvas/video in a background tab** come through as periodic snapshots instead of a live stream (Chrome doesn't render tabs that aren't on screen), and cross-origin video can't be read that way. For smooth video, give the shared tab its own window.
 - **Native browser UI** isn't part of the page: autofill dropdowns, the native `<select>` popup (the viewer gets its own), permission prompts, and the browser's own right-click menu.
 - **Drag-and-drop** between elements (HTML5 DnD) isn't forwarded yet.

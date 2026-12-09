@@ -9,6 +9,7 @@ export function serveFixtures(port, xorigin) {
     const srv = http.createServer((req, res) => {
       let p = new URL(req.url, 'http://x').pathname;
       if (p === '/' || p === '/spa-route') p = '/app.html';
+      if (p === '/__doppel/proxy') { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('the real page sees an innocent URL'); return; }
       const f = path.join(dir, path.normalize(p));
       if (!f.startsWith(dir) || !fs.existsSync(f)) { res.writeHead(404); res.end('nope'); return; }
       let body = fs.readFileSync(f);

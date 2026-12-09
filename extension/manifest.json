@@ -4,9 +4,29 @@
   "version": "1.0.0",
   "description": "Share a real Chrome tab as an identical, interactive mirror on localhost.",
   "minimum_chrome_version": "116",
-  "permissions": ["debugger", "scripting", "tabs", "storage", "webNavigation"],
-  "host_permissions": ["<all_urls>"],
-  "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_popup": "popup.html", "default_title": "Doppel" },
-  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+  "permissions": [
+    "debugger",
+    "scripting",
+    "tabs",
+    "storage",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Doppel"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAruR321Ev5KUNA87L8x0RdaoeO78qGoMFsyGSXx0KWZ9LmK474D5DU78o83wMpQFZ+jp4uNV1+aJoxSKF8PL9f79Rz87L64RmjcBIs25BWo7MPZouW3XGOL4Cipo7/9KygamtiREzFjEeciODhDGgJMUtBOmGnKAHYCevHDyxtG3TlnBlW+h+fVri+It9TjHmVf//24SXeb/Xt8wxSsAKctBtIXP3FO9iwUaAkraV2xI7fcLw0KHpQn0NSLOHSMLuHbfFstXp4GswoAw6WzP61lBOzUk+c2nQO0OhKi3piVptwKIiildWj6wyqQQfCKWszez5OyBA5nXoOozG652/RQIDAQAB"
 }

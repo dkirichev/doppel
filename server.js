@@ -29,6 +29,11 @@ const HOST = LAN ? '0.0.0.0' : '127.0.0.1';
 const CLIENT_DIR = path.join(__dirname, 'client');
 const UPLOAD_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'doppel-uploads-'));
 const MAX_UPLOAD = 200 * 1024 * 1024;
+const MAX_UPLOADS_TOTAL = 1024 * 1024 * 1024;
+// The extension's ID is pinned by the "key" in its manifest; only it may act as the host.
+const EXTENSION_ID = process.env.DOPPEL_EXTENSION_ID || 'hfhniihinjjdnlnopmjdpkkppdbbcpjo';
+// LAN mode: every device needs this key (given once in the URL, then kept as a cookie).
+const LAN_KEY = crypto.randomBytes(12).toString('hex');
 
 // ---------------------------------------------------------------------------------------------
 // State
@@ -38,6 +43,9 @@ let topMode = 's';         // 's' standards / 'q' quirks
 const viewers = new Map(); // vid -> ws
 let nextVid = 1;
 const uploads = new Map(); // token -> absolute path
+let uploadBytes = 0;
+const navTokens = new Map(); // one-time tokens allowing a freshly opened mirror to steer the tab
+
 
 // ---------------------------------------------------------------------------------------------
 // Origin / host checks.
@@ -54,6 +62,28 @@ function hostOk(hostHeader) {
 const isLoopback = (a) => a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 function sameOrigin(origin, hostHeader) {
   try { return new URL(origin).host === hostHeader; } catch { return false; }
+}
+function cookie(req, name) {
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return v.join('=');
+  }
+  return null;
+}
+const keyOk = (req) => cookie(req, 'doppel_k') === LAN_KEY;
+// LAN mode: requests from other devices must carry the access key. This computer is trusted.
+const authed = (req) => !LAN || isLoopback(req.socket.remoteAddress) || keyOk(req);
+
+// Addresses on this machine or the local network. In LAN mode another device must not be able
+// to use the proxy to reach them with your cookies (routers, dev servers, Docker, Jupyter...).
+function privateHost(hostname) {
+  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80')) return true;
+  const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return false;
+  const [a, b] = [+m[1], +m[2]];
+  return a === 127 || a === 10 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -109,8 +139,25 @@ function sendProxied(res, r) {
     'cache-control': 'private, max-age=300',
     'cross-origin-resource-policy': 'same-origin',
     'x-content-type-options': 'nosniff',
+    // Proxied bytes come from arbitrary sites. If a response is ever rendered as a document
+    // (HTML, SVG) it must not run script on the mirror's origin.
+    'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
   });
   res.end(r.body);
+}
+
+// Only subresources are proxied, never documents (see above), and never on behalf of another
+// device for addresses on this machine or network.
+const SUBRESOURCE = new Set(['image', 'style', 'font', 'empty', 'manifest', 'track', 'audio', 'video']);
+function proxyAllowed(req, target) {
+  const dest = req.headers['sec-fetch-dest'];
+  if (dest ? !SUBRESOURCE.has(dest) : /text\/html/.test(req.headers.accept || '')) return false;
+  if (LAN && !isLoopback(req.socket.remoteAddress)) {
+    let t;
+    try { t = new URL(target); } catch { return false; }
+    if (privateHost(t.hostname) && t.origin !== topOrigin()) return false;
+  }
+  return true;
 }
 
 // Proxied responses are fetched with the user's real cookies, so only the mirror itself may ask
@@ -126,7 +173,6 @@ function fromMirror(req) {
 }
 
 // /__doppel/o/<base64url origin>/rest  ->  https://origin/rest
-const encOrigin = (o) => Buffer.from(o).toString('base64url');
 function decOrigin(s) {
   try {
     const o = Buffer.from(s, 'base64url').toString();
@@ -142,17 +188,31 @@ function topOrigin() {
 // Documents
 function readClient(file) { return fs.readFileSync(path.join(CLIENT_DIR, file), 'utf8'); }
 
-function bootstrap(res) {
+function bootstrap(req, res) {
   const nonce = crypto.randomBytes(16).toString('base64');
-  const client = readClient('mirror.js').replace(/<\/script/gi, '<\\/script');
+  // Only a mirror opened by the user (typed, bookmarked, reloaded, same-origin link) may steer the
+  // real tab to its own path. A page opened by another website (window.open) may not.
+  const site = req.headers['sec-fetch-site'];
+  const trusted = site ? site === 'none' || site === 'same-origin' : LAN && keyOk(req);
+  let token = '';
+  if (trusted) {
+    token = crypto.randomBytes(12).toString('hex');
+    navTokens.set(token, Date.now());
+    for (const [k, at] of navTokens) if (Date.now() - at > 60000) navTokens.delete(k);
+  }
+  const client = readClient('mirror.js')
+    .replace("/*__DOPPEL_NAV__*/''", JSON.stringify(token))
+    .replace(/<\/script/gi, '<\\/script');
   const doctype = topMode === 'q' ? '' : '<!DOCTYPE html>';
-  const html = `${doctype}<html><head><meta charset="utf-8"><script nonce="${nonce}">${client}</script></head><body></body></html>`;
+  // Mirrored <script> tags and inline handlers stay in the DOM (identical to the real page) but can
+  // never run: only the nonce'd mirror client may execute. The policy is set with a <meta> rather
+  // than a header: it stays in force after the client replaces the document, and (unlike a header
+  // policy) it doesn't make Chrome blank out the mirrored elements' nonce attributes.
+  const csp = `script-src 'nonce-${nonce}'; worker-src 'self'; object-src 'none'; frame-src 'self'`;
+  const html = `${doctype}<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><script nonce="${nonce}">${client}</script></head><body></body></html>`;
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    // Mirrored <script> tags and inline handlers stay in the DOM (identical to the real page)
-    // but can never run: only the nonce'd mirror client is allowed to execute.
-    'content-security-policy': `script-src 'nonce-${nonce}'; worker-src 'self'; object-src 'none'; frame-ancestors 'self'`,
     'referrer-policy': 'same-origin',
     'x-frame-options': 'SAMEORIGIN',
     'x-content-type-options': 'nosniff',
@@ -164,11 +224,10 @@ function blankFrame(res) {
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    'content-security-policy': "script-src 'none'; object-src 'none'; frame-ancestors 'self'",
     'referrer-policy': 'same-origin',
     'x-frame-options': 'SAMEORIGIN',
   });
-  res.end('<!DOCTYPE html><html><head></head><body></body></html>');
+  res.end(`<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src 'self'"></head><body></body></html>`);
 }
 
 function isDocRequest(req) {
@@ -185,6 +244,20 @@ const server = http.createServer(async (req, res) => {
   let url;
   try { url = new URL(req.url, 'http://x'); } catch { res.writeHead(400); res.end(); return; }
   const p = url.pathname;
+  if (LAN && url.searchParams.get('k') === LAN_KEY) {
+    url.searchParams.delete('k');
+    res.writeHead(302, {
+      'set-cookie': `doppel_k=${LAN_KEY}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`,
+      location: url.pathname + url.search,
+    });
+    res.end();
+    return;
+  }
+  if (!authed(req)) {
+    res.writeHead(401, { 'content-type': 'text/plain' });
+    res.end('Doppel: open the full link (with ?k=...) printed by the server.');
+    return;
+  }
 
   try {
     if (p === '/__doppel/sw.js') {
@@ -193,8 +266,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (p === '/__doppel/proxy') {
-      if (!fromMirror(req)) { res.writeHead(403); res.end(); return; }
+      if (isDocRequest(req) === 'frame') { blankFrame(res); return; }
       const target = url.searchParams.get('u') || '';
+      if (!fromMirror(req) || !proxyAllowed(req, target)) { res.writeHead(403); res.end(); return; }
       let t;
       try { t = new URL(target); } catch { res.writeHead(400); res.end(); return; }
       if (t.protocol !== 'http:' && t.protocol !== 'https:') { res.writeHead(400); res.end(); return; }
@@ -207,19 +281,20 @@ const server = http.createServer(async (req, res) => {
       const origin = decOrigin(slash < 0 ? rest : rest.slice(0, slash));
       if (!origin) { res.writeHead(404); res.end(); return; }
       if (isDocRequest(req)) { blankFrame(res); return; }
-      if (!fromMirror(req)) { res.writeHead(403); res.end(); return; }
-      sendProxied(res, await hostFetch(origin + (slash < 0 ? '/' : rest.slice(slash)) + url.search, req.headers.accept));
+      const target = origin + (slash < 0 ? '/' : rest.slice(slash)) + url.search;
+      if (!fromMirror(req) || !proxyAllowed(req, target)) { res.writeHead(403); res.end(); return; }
+      sendProxied(res, await hostFetch(target, req.headers.accept));
       return;
     }
-    if (p.startsWith('/__doppel/')) { res.writeHead(404); res.end(); return; }
-
     const kind = isDocRequest(req);
-    if (kind === 'doc') { bootstrap(res); return; }
-    if (kind === 'frame') { blankFrame(res); return; }
+    if (kind === 'frame') { blankFrame(res); return; } // mirrored frames are filled in by the mirror
+    if (p.startsWith('/__doppel/')) { res.writeHead(404); res.end(); return; }
+    if (kind === 'doc') { bootstrap(req, res); return; }
     const origin = topOrigin();
     if (!host || !origin) { res.writeHead(404); res.end(); return; }
-    if (!fromMirror(req)) { res.writeHead(403); res.end(); return; }
-    sendProxied(res, await hostFetch(origin + p + url.search, req.headers.accept));
+    const target = origin + p + url.search;
+    if (!fromMirror(req) || !proxyAllowed(req, target)) { res.writeHead(403); res.end(); return; }
+    sendProxied(res, await hostFetch(target, req.headers.accept));
   } catch (e) {
     if (!res.headersSent) res.writeHead(500);
     res.end();
@@ -233,15 +308,21 @@ function onUpload(ws, buf) {
   let h;
   try { h = JSON.parse(buf.subarray(4, 4 + hl).toString()); } catch { return; }
   if (h.t !== 'upload') return;
-  const name = path.basename(String(h.name || 'file')).replace(/[^\w.\- ()]/g, '_').slice(0, 120) || 'file';
-  const dir = fs.mkdtempSync(path.join(UPLOAD_DIR, 'f-'));
-  const file = path.join(dir, name);
-  fs.writeFile(file, buf.subarray(4 + hl), (err) => {
-    if (err) return;
-    const token = crypto.randomBytes(12).toString('hex');
-    uploads.set(token, file);
-    if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'uploaded', seq: h.seq, token }));
-  });
+  const reply = (token) => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'uploaded', seq: h.seq, token })); };
+  const body = buf.subarray(4 + hl);
+  if (uploadBytes + body.length > MAX_UPLOADS_TOTAL) return reply(null);
+  let name = path.basename(String(h.name || 'file')).replace(/[^\w.\- ()]/g, '_').slice(0, 120);
+  if (!name || /^\.+$/.test(name)) name = 'file';
+  try {
+    const file = path.join(fs.mkdtempSync(path.join(UPLOAD_DIR, 'f-')), name);
+    fs.writeFile(file, body, (err) => {
+      if (err) return reply(null);
+      uploadBytes += body.length;
+      const token = crypto.randomBytes(12).toString('hex');
+      uploads.set(token, file);
+      reply(token);
+    });
+  } catch { reply(null); }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -253,8 +334,8 @@ server.on('upgrade', (req, socket, head) => {
   try { p = new URL(req.url, 'http://x').pathname; } catch { socket.destroy(); return; }
   const origin = req.headers.origin || '';
   let ok = false;
-  if (p === '/__doppel/host') ok = isLoopback(req.socket.remoteAddress) && origin.startsWith('chrome-extension://');
-  else if (p === '/__doppel/ws') ok = hostOk(req.headers.host) && sameOrigin(origin, req.headers.host);
+  if (p === '/__doppel/host') ok = isLoopback(req.socket.remoteAddress) && origin === `chrome-extension://${EXTENSION_ID}`;
+  else if (p === '/__doppel/ws') ok = hostOk(req.headers.host) && sameOrigin(origin, req.headers.host) && authed(req);
   if (!ok) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return; }
   wss.handleUpgrade(req, socket, head, (ws) => (p === '/__doppel/host' ? onHost(ws) : onViewer(ws)));
 });
@@ -351,17 +432,21 @@ function onViewer(ws) {
     let m;
     try { m = JSON.parse(data.toString()); } catch { return; }
     if (m.t === 'hello') {
-      ws.vp = { t: 'vp', w: m.w | 0, h: m.h | 0, drive: true };
+      const trusted = typeof m.nt === 'string' && navTokens.delete(m.nt);
+      ws.vp = { t: 'vp', w: m.w | 0, h: m.h | 0, drive: trusted };
       if (!host) return;
       toHost({ t: 'in', vid, m: ws.vp });
       toHost({ t: 'join', vid });
       // Typing a path in the mirror's address bar navigates the real tab there.
       const origin = topOrigin();
-      if (origin && typeof m.path === 'string' && m.path !== '/' && !m.path.startsWith('/__doppel/')) {
-        const want = origin + m.path;
+      if (trusted && origin && typeof m.path === 'string' && m.path !== '/' && !m.path.startsWith('/__doppel/')) {
         const cur = new URL(topUrl);
-        if (cur.pathname + cur.search !== m.path) toHost({ t: 'in', vid, m: { t: 'nav', url: want } });
+        if (cur.pathname + cur.search + cur.hash !== m.path) toHost({ t: 'in', vid, m: { t: 'nav', url: origin + m.path } });
       }
+      return;
+    }
+    if (m.t === 'resync') { // the viewer noticed it's out of step: send it fresh snapshots
+      if (host && Date.now() - (ws.lastResync || 0) > 2000) { ws.lastResync = Date.now(); toHost({ t: 'join', vid }); }
       return;
     }
     if (!INPUT.has(m.t) || !host) return;
@@ -401,13 +486,20 @@ server.listen(PORT, HOST, () => {
   console.log(`\n  Doppel is running.\n\n  Mirror:  http://localhost:${PORT}/`);
   if (LAN) {
     for (const list of Object.values(os.networkInterfaces())) {
-      for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`           http://${a.address}:${PORT}/`);
+      for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`           http://${a.address}:${PORT}/?k=${LAN_KEY}`);
     }
-    console.log('\n  ⚠  LAN mode: anyone on your network who opens the mirror can control the shared tab.');
+    console.log('\n  ⚠  LAN mode: anyone you give the link to can use the shared tab as you.');
+    console.log('     The key in the link changes every time the server starts.');
   }
   console.log('\n  Click the Doppel extension icon in Chrome → "Share this tab".\n');
 });
 
-const cleanup = () => { try { fs.rmSync(UPLOAD_DIR, { recursive: true, force: true }); } catch {} process.exit(0); };
-process.on('SIGINT', cleanup);
-process.on('SIGTERM', cleanup);
+process.on('exit', () => { try { fs.rmSync(UPLOAD_DIR, { recursive: true, force: true }); } catch {} });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
+// Leftovers from runs that crashed
+try {
+  for (const d of fs.readdirSync(os.tmpdir())) {
+    const full = path.join(os.tmpdir(), d);
+    if (d.startsWith('doppel-uploads-') && full !== UPLOAD_DIR && Date.now() - fs.statSync(full).mtimeMs > 86400000) fs.rmSync(full, { recursive: true, force: true });
+  }
+} catch {}

@@ -44,7 +44,7 @@ async function route(e, url) {
   }
   const res = await fetch('/__doppel/proxy?u=' + encodeURIComponent(target), {
     headers: { accept: e.request.headers.get('accept') || '*/*' },
-    credentials: 'omit',
+    credentials: 'same-origin',
   });
   // Re-wrap so the response is attributed to the original URL (relative url() in CSS resolves
   // against the stylesheet's real location).

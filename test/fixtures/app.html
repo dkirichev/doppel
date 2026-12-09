@@ -45,6 +45,10 @@
   <input type="file" id="file"><span id="fname"></span>
   <input type="file" id="hiddenFile" style="display:none"><button id="pick" onclick="document.getElementById('hiddenFile').click()">Pick file</button><span id="hname"></span>
   <button id="alertBtn" onclick="alert('hi'); confirm('sure?'); this.nextElementSibling.textContent = 'after'">Alert</button><span id="alertOut"></span>
+  <input type="password" id="pw" value="hunter2">
+  <div id="lateHost"></div>
+  <button id="docComment" onclick="document.appendChild(document.createComment('late doc comment'))">doc comment</button>
+  <iframe id="evil" src="/__doppel/proxy?u=XORIGIN%2Fevil.html" width="100" height="40"></iframe>
   <div id="later"></div>
   <div id="tall"></div>
 <script>
@@ -89,6 +93,7 @@
       document.getElementById(out).textContent = f.name + ':' + (await f.text()).trim();
     });
   }
+  setTimeout(() => { const r = document.getElementById('lateHost').attachShadow({ mode: 'open' }); r.innerHTML = '<b id="lateShadow">late shadow</b>'; }, 1500);
   // late DOM
   setTimeout(() => { document.getElementById('later').innerHTML = '<ul><li>one</li><li>two</li></ul>'; }, 300);
 </script>

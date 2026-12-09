@@ -6,6 +6,10 @@
   'use strict';
   const SELF = document.currentScript;
   if (SELF) SELF.remove();
+  // The mirror only ever runs as a top-level page. Inside a frame (a mirrored <iframe> whose src
+  // points back at this server) there is nothing to do.
+  if (window.top !== window) return;
+  const NAV_TOKEN = /*__DOPPEL_NAV__*/'';
 
   const W = window;
   const D = document;
@@ -46,6 +50,13 @@
     return st;
   }
   const live = () => sharing && ws && ws.readyState === 1 && streams.get(0)?.ready;
+  const mounts = new Map(); // frame stream id -> the mirrored <iframe> showing it
+  let resyncAsked = 0;
+  function resync() {
+    if (performance.now() - resyncAsked < 3000) return;
+    resyncAsked = performance.now();
+    send({ t: 'resync' });
+  }
 
   // ---------------------------------------------------------------------------------------------
   // Connection
@@ -55,7 +66,7 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     ws = new WebSocket(`${proto}://${location.host}/__doppel/ws`);
     ws.onopen = () => {
-      send({ t: 'hello', path: location.pathname + location.search + location.hash, w: W.innerWidth, h: W.innerHeight });
+      send({ t: 'hello', nt: NAV_TOKEN, path: location.pathname + location.search + location.hash, w: W.innerWidth, h: W.innerHeight });
     };
     ws.onmessage = (e) => {
       let m;
@@ -117,11 +128,13 @@
     return n;
   }
 
-  function inertScript(doc) {
-    // Scripts created by the HTML fragment parser are flagged "already started" and never run.
+  function inertScript(doc, svg) {
+    // Scripts created by the HTML fragment parser are flagged "already started" and never run
+    // (the page's CSP blocks them as well; this is the second lock).
     const t = doc.createElement('template');
-    t.innerHTML = '<script></script>';
-    return doc.adoptNode(t.content.firstChild);
+    t.innerHTML = svg ? '<svg><script></script></svg>' : '<script></script>';
+    const el = svg ? t.content.firstChild.firstChild : t.content.firstChild;
+    return doc.adoptNode(el);
   }
 
   function defineCE(win, name) {
@@ -133,14 +146,15 @@
     const ns = x.ns || HTML_NS;
     const html = ns === HTML_NS;
     let el;
-    if (html && x.n === 'script') el = inertScript(doc);
+    if (html && x.n === 'script') el = inertScript(doc, false);
+    else if (ns === 'http://www.w3.org/2000/svg' && x.n === 'script') el = inertScript(doc, true);
     else {
       try { el = doc.createElementNS(ns, x.n); } catch { el = doc.createElementNS(ns, 'doppel-x'); }
     }
     const isFrame = html && (x.n === 'iframe' || x.n === 'frame');
     if (x.a) {
       for (const a of x.a) {
-        if (isFrame && a[0] === 'src') { setAttr(el, 'src', frameSrc(st, a[1])); continue; }
+        if (isFrame && a[0] === 'src') { setAttr(el, 'src', frameSrc(st, a[1], x.rs)); continue; }
         setAttr(el, a[0], a[1], a[2]);
       }
     }
@@ -190,8 +204,10 @@
       closedRoots.set(el, sr);
     }
     remember(st, s.i, sr);
+    const old = Array.from(sr.childNodes);
     const kids = (s.c || []).map((c) => build(st, c, el.ownerDocument));
     sr.replaceChildren(...kids);
+    for (const n of old) if (!n.isConnected) forget(st, n);
     hookRoot(sr);
     if (s.as) st.post.push(() => applyAdopted(st, s.i, s.as));
   }
@@ -223,17 +239,23 @@
   }
 
   const b64url = (s) => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  function frameSrc(st, value) {
+  // Frames never load anything real: they get an empty local document that the mirror fills in.
+  // A relative src keeps its value (it resolves to this server), unless a <base> element makes it
+  // point elsewhere in the real page; then, like absolute URLs, it's rewritten to a local path.
+  function frameSrc(st, value, resolved) {
     const v = String(value).trim();
     if (!v || /^about:/i.test(v)) return value;
     if (/^(javascript|data|blob|filesystem):/i.test(v)) return 'about:blank';
-    if (/^[a-z][a-z0-9+.-]*:/i.test(v) || v.startsWith('//')) {
-      let u;
-      try { u = new URL(v, st.url || location.href); } catch { return 'about:blank'; }
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'about:blank';
-      return '/__doppel/o/' + b64url(u.origin) + u.pathname + u.search;
+    const absolute = /^[a-z][a-z0-9+.-]*:/i.test(v) || v.startsWith('//');
+    if (!absolute) {
+      let plain = null;
+      try { plain = new URL(v, st.url || location.href).href; } catch {}
+      if (!resolved || plain === resolved) return value;
     }
-    return value; // relative: resolves to this server, which serves an empty frame document
+    let u;
+    try { u = new URL(resolved || v, st.url || location.href); } catch { return 'about:blank'; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'about:blank';
+    return '/__doppel/o/' + b64url(u.origin) + u.pathname + u.search;
   }
 
   function setupFrame(st, el, x) {
@@ -256,8 +278,7 @@
     } else if (fr) {
       rec.f = fr;
       rec.docId = 0;
-      const cs = stream(fr);
-      cs.mount = el;
+      mounts.set(fr, el);
       mountFrame(el);
     }
   }
@@ -287,7 +308,7 @@
     if (rec.f) {
       const cs = streams.get(rec.f);
       if (!cs || !cs.ready) return;
-      cs.mount = el;
+      mounts.set(rec.f, el);
       if (cs.cur === doc) return;
       moveInto(cs, cs.docId, cs.cur, doc);
       cs.cur = doc;
@@ -354,15 +375,14 @@
       const temp = D.implementation.createHTMLDocument('');
       buildDoc(st, m.doc, temp);
       st.cur = temp;
-      if (st.mount) mountFrame(st.mount);
+      const el = mounts.get(m.f);
+      if (el && el.isConnected) mountFrame(el);
     }
   }
 
   function onGone(f) {
     if (f === 0) return; // the next top-level snapshot replaces everything
-    const st = streams.get(f);
-    if (!st) return;
-    st.ready = false;
+    streams.delete(f); // a new snapshot for this frame (if it navigated) starts a fresh stream
   }
 
   function onOps(m) {
@@ -386,13 +406,24 @@
         const fresh = [];
         for (const c of op.c) {
           const n = c.r ? st.map.get(c.r) : build(st, c, doc);
-          if (!n) continue;
+          if (!n) { resync(); continue; } // out of step with the real page: heal with a snapshot
           want.push(n);
           if (!c.r && n.nodeType === 1) fresh.push(n);
         }
         if (p.nodeType === 9) {
           for (let c = p.firstChild; c; c = c.nextSibling) if (!want.includes(c)) removed.push(c);
-          setDocChildren(p, want);
+          // Reconcile in place (a comment added next to <html> must not rebuild the page);
+          // fall back to a full rebuild if the document's structure rules get in the way.
+          try {
+            let cur = p.firstChild;
+            for (const n of want) {
+              if (cur === n) { cur = cur.nextSibling; continue; }
+              p.insertBefore(n, cur);
+            }
+            while (cur) { const nx = cur.nextSibling; p.removeChild(cur); cur = nx; }
+          } catch {
+            setDocChildren(p, want);
+          }
           postMount(st, p);
           return;
         }
@@ -417,7 +448,7 @@
           return;
         }
         if (op.v === null) { el.removeAttribute(op.k); return; }
-        if (op.k === 'src' && (el.localName === 'iframe' || el.localName === 'frame')) { setAttr(el, 'src', frameSrc(st, op.v)); return; }
+        if (op.k === 'src' && (el.localName === 'iframe' || el.localName === 'frame')) { setAttr(el, 'src', frameSrc(st, op.v, op.rs)); return; }
         setAttr(el, op.k, op.v);
         return;
       }
@@ -471,11 +502,15 @@
   function forget(st, root) {
     walk(root, (n) => {
       const r = rev.get(n);
-      if (r && r[0].map.get(r[1]) === n) r[0].map.delete(r[1]);
+      if (r && r[0].map.get(r[1]) === n) {
+        const [s, id] = r;
+        s.map.delete(id); s.css.delete(id); s.scroll.delete(id); s.modal.delete(id); s.adopted.delete(id);
+      }
       if (n.nodeType === 1) {
         formEls.delete(n);
         const rec = frameRecs.get(n);
-        if (rec && rec.f) { const cs = streams.get(rec.f); if (cs && cs.mount === n) cs.mount = null; }
+        if (rec && rec.f && mounts.get(rec.f) === n) mounts.delete(rec.f);
+        if (rec && rec.docId && rec.cur && rec.cur !== D) forget(st, rec.cur); // the frame's inline document
         if (n.localName === 'template' && n.content) forget(st, n.content);
       }
     });

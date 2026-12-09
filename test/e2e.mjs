@@ -12,12 +12,16 @@ const R = reporter();
 const real = process.env.REAL_WINDOW ? await browser.newPage({ type: 'window' }) : await browser.newPage();
 await real.goto(`http://127.0.0.1:${APP}/app.html`, { waitUntil: 'load' });
 await sleep(500);
-await share(worker, real, MIRROR);
+// The viewer is opened before sharing starts: the extension must pick up viewers already waiting.
 const view = await browser.newPage();
 const logs = [];
 view.on('console', (m) => logs.push(m.text()));
 view.on('pageerror', (e) => logs.push('PAGEERROR ' + e.message));
 await view.goto(`http://localhost:${MIRROR}/`, { waitUntil: 'load' });
+await sleep(500);
+await real.bringToFront();
+await share(worker, real, MIRROR);
+await view.bringToFront();
 await waitFor(() => view.evaluate(() => !!document.getElementById('h')), { timeout: 8000 });
 await sleep(800);
 
@@ -33,8 +37,58 @@ await R.check('mirror URL path follows real tab', async () => {
 });
 await R.check('title mirrored', async () => ({ ok: (await view.title()) === 'Fixture App', info: await view.title() }));
 await R.check('DOM identical (top document)', async () => {
-  const d = await domDiff(await canon(real), await canon(view));
+  let d;
+  for (let k = 0; k < 15; k++) { d = await domDiff(await canon(real), await canon(view)); if (!d.changed) break; await sleep(200); }
   return { ok: d.changed === 0, info: `${d.total} nodes, ${d.changed} differ${d.samples.length ? '\n' + d.samples.join('\n') : ''}` };
+});
+await R.check('viewer that was waiting before sharing is known to the extension', async () => {
+  const st = await waitFor(() => worker.evaluate(() => doppel.S.viewers === 1 && !!doppel.S.emulated));
+  return { ok: st === true, info: JSON.stringify(await worker.evaluate(() => ({ v: doppel.S.viewers, e: doppel.S.emulated }))) };
+});
+await R.check('security: page iframe pointing at the proxy cannot run script on the mirror origin', async () => {
+  await sleep(1500);
+  const r = await viewQ(() => {
+    const f = document.getElementById('evil');
+    let body = null;
+    try { body = f.contentDocument && f.contentDocument.body && f.contentDocument.body.textContent; } catch { body = 'cross-origin'; }
+    return { title: document.title, body, src: f.getAttribute('src') };
+  });
+  return { ok: r.title !== 'PWNED' && r.body !== 'evil ran', info: JSON.stringify(r) };
+});
+await R.check('security: proxy refuses to serve documents', async () => {
+  const p2 = await browser.newPage();
+  const resp = await p2.goto(`http://localhost:${MIRROR}/__doppel/proxy?u=${encodeURIComponent(`http://localhost:${XAPP}/evil.html`)}`);
+  const status = resp.status();
+  const ran = await p2.evaluate(() => document.body && document.body.textContent).catch(() => null);
+  await p2.close();
+  return { ok: status === 403 && ran !== 'evil ran', info: `status ${status}` };
+});
+await R.check('password values never reach viewers (masked, same length)', async () => {
+  const v = await viewQ(() => document.getElementById('pw').value);
+  return { ok: v === '\u2022'.repeat(7), info: JSON.stringify(v) };
+});
+await R.check('shadow root attached later to a plain <div> is mirrored', async () => {
+  const r = await waitFor(() => viewQ(() => document.getElementById('lateHost').shadowRoot?.getElementById('lateShadow')?.textContent), { timeout: 6000 });
+  return { ok: r === 'late shadow', info: String(r) };
+});
+await R.check('document-level comment does not rebuild the mirror (iframes keep their state)', async () => {
+  await viewQ(() => { document.getElementById('same').contentWindow.__marker = 42; });
+  await view.click('#docComment');
+  const c = await waitFor(() => viewQ(() => [...document.childNodes].some((n) => n.nodeType === 8 && n.data === 'late doc comment')));
+  const kept = await viewQ(() => document.getElementById('same').contentWindow.__marker === 42);
+  return { ok: c === true && kept, info: `comment=${c} iframeKept=${kept}` };
+});
+await R.check('security: a page opened by another website cannot steer the real tab', async () => {
+  const before = real.url();
+  const other = await browser.newPage();
+  await other.goto(`http://localhost:${XAPP}/xframe.html`);
+  await other.evaluate((u) => { window.open(u); }, `http://localhost:${MIRROR}/page2.html`);
+  await sleep(2500);
+  const after = real.url();
+  for (const pg of await browser.pages()) if (pg.url().includes(`${MIRROR}/page2.html`)) await pg.close();
+  await other.close();
+  await view.bringToFront();
+  return { ok: before === after, info: after };
 });
 await R.check('no Doppel script left in mirror DOM', async () => {
   const n = await viewQ(() => [...document.scripts].filter((s) => s.nonce || s.textContent.includes('doppel')).length);

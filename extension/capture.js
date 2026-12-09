@@ -15,6 +15,9 @@
   }
 
   const HTML_NS = 'http://www.w3.org/1999/xhtml';
+  // Every listener is tied to this signal, so shutting down leaves nothing behind in the page.
+  const life = new AbortController();
+  const signal = life.signal;
   const POLL_MS = 1000; // fallback; the extension sends faster ticks
 
   // ---------------------------------------------------------------------------------------
@@ -51,7 +54,7 @@
   // each child reports its window index path from the top window (indexed frame access is
   // allowed across origins), and the script that owns the matching element claims it.
   const frameOf = new WeakMap(); // <iframe> -> extension frameId
-  const frameEls = new Map();    // extension frameId -> <iframe>
+  const frameEls = new Map();    // extension frameId -> WeakRef(<iframe>)
   const frameIdOf = (el) => frameOf.get(el) ?? -1;
   function framePath() {
     const path = [];
@@ -79,7 +82,7 @@
         if (cw !== w) continue;
         const prev = frameOf.get(fe);
         frameOf.set(fe, fid);
-        frameEls.set(fid, fe);
+        frameEls.set(fid, new WeakRef(fe));
         if (known(fe) && prev !== fid) push({ o: 'fr', i: ids.get(fe), fr: fid });
         return;
       }
@@ -96,17 +99,17 @@
   const hooked = new WeakSet();
 
   function watchRoot(root) {
-    if (roots.has(root)) return;
+    if (!alive || roots.has(root)) return;
     roots.add(root);
     mo.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
     if (hooked.has(root)) return;
     hooked.add(root);
-    const opts = { capture: true, passive: true };
+    const opts = { capture: true, passive: true, signal };
     root.addEventListener('scroll', onScroll, opts);
     root.addEventListener('input', onValueEvent, opts);
     root.addEventListener('change', onValueEvent, opts);
     root.addEventListener('focusin', onFocus, opts);
-    root.addEventListener('contextmenu', onContextMenu, false);
+    root.addEventListener('contextmenu', onContextMenu, { signal });
     root.addEventListener('toggle', onToggle, opts);
     if (root.nodeType === 9) root.addEventListener('wheel', onWheel, opts);
   }
@@ -114,6 +117,8 @@
   // ---------------------------------------------------------------------------------------
   // Serialization.
   const customCandidates = new Set(); // custom elements without a shadow root yet
+  const shadowHosts = new WeakSet();  // elements whose shadow root viewers already have
+  const SHADOW_HOSTS = ['div', 'span', 'section', 'article', 'aside', 'main', 'nav', 'header', 'footer', 'p'].map((t) => t + ':empty').join(',');
   const styleState = new WeakMap();   // <style> -> last sent signature
   const sheetIds = new WeakMap();     // constructed CSSStyleSheet -> id
   const sheetSig = new WeakMap();
@@ -185,6 +190,7 @@
 
     const sr = shadowOf(el);
     if (sr) {
+      shadowHosts.add(el);
       o.s = { i: idOf(sr), m: sr.mode, c: kids(sr) };
       const as = adoptedList(sr, true);
       if (as) o.s.as = as;
@@ -208,6 +214,7 @@
   }
 
   function serFrame(el, o) {
+    if (el.hasAttribute('src')) o.rs = el.src; // resolved against the real page's base URL
     const d = innerDoc(el);
     if (d) {
       o.cd = serDoc(d);
@@ -231,7 +238,7 @@
         const fid = frameIdOf(el);
         push({ o: 'fr', i: idOf(el), fr: fid > 0 ? fid : 0 });
       }
-    }, { capture: false, passive: true });
+    }, { passive: true, signal });
   }
 
   function serDoc(doc) {
@@ -257,7 +264,8 @@
       return { ck: el.checked ? 1 : 0, ind: el.indeterminate ? 1 : 0 };
     }
     if (tag === 'input' && el.type === 'file') return {};
-    const v = { v: el.value };
+    // Passwords never leave the tab: viewers get same-length placeholder dots.
+    const v = { v: tag === 'input' && el.type === 'password' ? '\u2022'.repeat(el.value.length) : el.value };
     if (el.ownerDocument.activeElement === el || deepActive() === el) {
       try { v.ss = el.selectionStart; v.se = el.selectionEnd; } catch {}
     }
@@ -320,6 +328,7 @@
   let outbox = [];
   let flushQueued = false;
   function push(op) {
+    if (!alive) return;
     outbox.push(op);
     if (!flushQueued) { flushQueued = true; queueMicrotask(flush); }
   }
@@ -351,8 +360,7 @@
     for (const p of dirty) {
       if (!known(p) || !p.isConnected) continue;
       const list = [];
-      const src = p.nodeType === 1 && p.localName === 'template' ? p.content : p;
-      for (let c = src.firstChild; c; c = c.nextSibling) list.push(known(c) && c.isConnected ? { r: ids.get(c) } : ser(c));
+      for (let c = p.firstChild; c; c = c.nextSibling) list.push(known(c) && c.isConnected ? { r: ids.get(c) } : ser(c));
       push({ o: 'k', p: ids.get(p), c: list });
     }
     for (const [el, names] of attrs) {
@@ -363,7 +371,9 @@
           const node = el.getAttributeNodeNS(ns, name);
           push({ o: 'a', i, k: node ? node.name : name, l: name, v: node ? node.value : null, ns });
         } else {
-          push({ o: 'a', i, k: name, v: el.getAttribute(name) });
+          const op = { o: 'a', i, k: name, v: el.getAttribute(name) };
+          if (name === 'src' && (el.localName === 'iframe' || el.localName === 'frame')) op.rs = el.src;
+          push(op);
         }
       }
       // value attribute changes may also change the value property
@@ -512,13 +522,13 @@
   // constructed stylesheets, late shadow roots, dialog/popover state, URL, media rects.
   const lastAdopted = new WeakMap();
   let pollN = 0;
-  function poll() {
+  function poll(full) {
     if (!alive) return;
     if (location.href !== lastUrl) { lastUrl = location.href; post({ t: 'url', url: lastUrl }); }
     // Cheap every tick: the focused control (covers programmatic edits while someone types).
     const act = deepActive();
     if (act && /^(input|textarea|select)$/.test(act.localName)) queueValue(act);
-    if (pollN++ % 4) return; // the full sweep runs about once a second
+    if (pollN++ % 4 && !full) return; // the full sweep runs about once a second
     for (const root of roots) {
       if (root.nodeType === 11 && !root.host?.isConnected) { roots.delete(root); continue; }
       if (root.nodeType === 9 && root !== document && !root.defaultView) { roots.delete(root); continue; }
@@ -540,11 +550,15 @@
       }
       lastAdopted.set(root, { key: as ? as.map((x) => x[0]).join(',') : '' });
     }
-    for (const el of customCandidates) {
+    // Ordinary elements can get a shadow root later too (widgets mounting into an empty <div>).
+    const late = new Set(customCandidates);
+    for (const root of roots) for (const el of root.querySelectorAll(SHADOW_HOSTS)) if (!shadowHosts.has(el) && known(el)) late.add(el);
+    for (const el of late) {
       if (!el.isConnected || !known(el)) { customCandidates.delete(el); continue; }
       const sr = shadowOf(el);
       if (sr) {
         customCandidates.delete(el);
+        shadowHosts.add(el);
         const s = { i: idOf(sr), m: sr.mode, c: kids(sr) };
         const as = adoptedList(sr, true);
         if (as) s.as = as;
@@ -646,7 +660,10 @@
   function onCmd(m) {
     switch (m.q) {
       case 'snap': {
+        // Bring every existing viewer up to date first: serializing updates the trackers the
+        // sweep uses to decide what to broadcast, so anything pending would be lost to them.
         onRecords(mo.takeRecords());
+        poll(true);
         flush();
         post({ t: 'snap', to: m.to, doc: serDoc(document) });
         break;
@@ -668,13 +685,13 @@
         break;
       }
       case 'fo': { // where is the iframe hosting extension frame m.fid?
-        const fe = frameEls.get(m.fid);
+        const fe = frameEls.get(m.fid)?.deref();
         reply(m.rid, fe && fe.isConnected ? contentOrigin(fe) : null);
         break;
       }
       case 'link': linkFrame(m.fid, m.path); break;
       case 'wheelfb': manualWheelUntil = Date.now() + 800; break;
-      case 'chain': { const fe = frameEls.get(m.fid); if (fe) scrollChain(fe, m.dx, m.dy); break; }
+      case 'chain': { const fe = frameEls.get(m.fid)?.deref(); if (fe) scrollChain(fe, m.dx, m.dy); break; }
       case 'grab': grabPixels(); break;
       case 'path': { // element path for CDP lookup: steps of element-child indexes, 's' = shadow root
         const el = nodeById(m.i);
@@ -695,7 +712,7 @@
       }
       case 'ctx': viewerCtxUntil = Date.now() + 400; break;
       case 'media': lastMediaKey = ''; pollMedia(); break;
-      case 'tick': poll(); break; // driven by the extension: page timers are throttled in background tabs
+      case 'tick': poll(false); break; // driven by the extension: page timers are throttled in background tabs
     }
   }
 
@@ -762,7 +779,11 @@
   const post = (msg) => { if (alive) { try { port.postMessage(msg); } catch { shutdown(); } } };
   const reply = (rid, res) => post({ t: 'r', rid, res });
   function shutdown() {
+    if (!alive) return;
     alive = false;
+    life.abort();
+    outbox = [];
+    clearInterval(pruneTimer);
     mo.disconnect();
     clearInterval(pollTimer);
   }
@@ -776,5 +797,8 @@
   start();
   const pollTimer = setInterval(poll, POLL_MS);
   // prune dead WeakRefs occasionally
-  setInterval(() => { for (const [i, r] of refs) if (!r.deref()) refs.delete(i); }, 15000);
+  const pruneTimer = setInterval(() => {
+    for (const [i, r] of refs) if (!r.deref()) refs.delete(i);
+    for (const [f, r] of frameEls) if (!r.deref()) frameEls.delete(f);
+  }, 15000);
 })();

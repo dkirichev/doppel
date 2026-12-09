@@ -6,6 +6,7 @@
 const DEFAULTS = { port: 8787, control: true, matchSize: true };
 const settings = { ...DEFAULTS };
 const ready = chrome.storage.local.get(DEFAULTS).then((v) => Object.assign(settings, v));
+chrome.action.setBadgeText({ text: '' }); // a fresh worker has no session
 
 const S = {
   tabId: null,
@@ -66,41 +67,65 @@ async function updateSettings(next) {
 
 // ---------------------------------------------------------------------------------------------
 // Session lifecycle
+let session = 0; // bumps on every start/stop, so an interrupted start() can tell it's stale
+
 async function start(tabId) {
   await stop();
+  const my = ++session;
+  const stale = () => my !== session;
   const tab = await chrome.tabs.get(tabId);
   if (!/^https?:|^file:/.test(tab.url || '')) throw new Error('Doppel can only share normal web pages (http/https).');
   const ws = await connect(settings.port);
+  if (stale()) { ws.close(); throw new Error('Sharing was stopped.'); }
   try {
-    await chrome.debugger.attach({ tabId }, '1.3');
+    await attach(tabId);
   } catch (e) {
     ws.close();
     throw new Error(`Can't attach to this tab: ${e.message}`);
   }
+  if (stale()) { ws.close(); chrome.debugger.detach({ tabId }).catch(() => {}); throw new Error('Sharing was stopped.'); }
   S.tabId = tabId;
   S.ws = ws;
   S.topUrl = tab.url;
-  ws.onmessage = onServerMessage;
   ws.onclose = () => { if (S.ws === ws) stop('Lost connection to the Doppel server.'); };
   await cdp('Page.enable').catch(() => {});
   // A background tab has no compositor: without focus emulation, mouse-move and wheel input
   // never gets acknowledged. It also keeps :focus / document.hasFocus() true for typing.
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+  if (stale()) throw new Error('Sharing was stopped.');
   keepAlive = setInterval(() => send({ t: 'ping' }), 20000);
   tickTimer = setInterval(tick, 250);
   send({ t: 'top', url: tab.url });
+  // Messages the server sent while we were attaching (viewers already waiting) are handled now.
+  ws.onmessage = onServerMessage;
+  for (const ev of ws.early.splice(0)) onServerMessage(ev);
   try {
     await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['capture.js'], injectImmediately: true });
   } catch (e) {
     await stop();
     throw new Error(`Can't read this page: ${e.message}`);
   }
+  if (stale()) return;
   chrome.action.setBadgeBackgroundColor({ color: '#7c5cff' });
   chrome.action.setBadgeText({ text: 'ON' });
 }
 
+// If the worker was restarted while sharing, Chrome may still hold our old debugger session.
+async function attach(tabId) {
+  try {
+    await chrome.debugger.attach({ tabId }, '1.3');
+  } catch (e) {
+    if (!/already attached/i.test(e.message)) throw e;
+    await chrome.debugger.detach({ tabId }).catch(() => {});
+    await chrome.debugger.attach({ tabId }, '1.3');
+  }
+}
+
 async function stop(reason = '') {
+  session++;
   const { tabId, ws } = S;
+  inq.length = 0;
+  S.dialogOpen = false;
   S.tabId = null;
   S.ws = null;
   clearInterval(keepAlive);
@@ -124,11 +149,11 @@ async function stop(reason = '') {
   pending.clear();
   if (tabId !== null) {
     try { await chrome.debugger.detach({ tabId }); } catch {}
-    // Remove the capture script's observers: reloading isn't acceptable, so ask it to stop.
+    // Tear the capture scripts down completely (observers, listeners, timers).
     try {
       await chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
-        func: () => { globalThis.__doppelCapture = null; },
+        func: () => { try { globalThis.__doppelCapture?.kill(); } catch {} globalThis.__doppelCapture = null; },
       });
     } catch {}
   }
@@ -147,6 +172,8 @@ function connect(port) {
       reject(new Error(`Doppel server isn't running on port ${port}. Start it with: npm start`));
     };
     const timer = setTimeout(() => { try { ws.close(); } catch {} fail(); }, 3000);
+    ws.early = [];
+    ws.onmessage = (ev) => ws.early.push(ev); // held until the session is ready
     ws.onopen = () => { clearTimeout(timer); ws.onerror = null; resolve(ws); };
     ws.onerror = fail;
   });
@@ -372,7 +399,8 @@ async function proxyFetch(m) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return sendBinary({ t: 'fetched', rid: m.rid, status: 400 }, new ArrayBuffer(0));
   try {
     const res = await fetch(url.href, { credentials: 'include', redirect: 'follow', headers: m.accept ? { accept: m.accept } : {} });
-    const body = await res.arrayBuffer();
+    const body = await readCapped(res, MAX_ASSET);
+    if (!body) return sendBinary({ t: 'fetched', rid: m.rid, status: 413 }, new ArrayBuffer(0));
     sendBinary({
       t: 'fetched', rid: m.rid, status: res.status,
       type: res.headers.get('content-type') || '',
@@ -380,6 +408,27 @@ async function proxyFetch(m) {
   } catch (e) {
     sendBinary({ t: 'fetched', rid: m.rid, status: 502 }, new ArrayBuffer(0));
   }
+}
+
+const MAX_ASSET = 64 * 1024 * 1024;
+async function readCapped(res, cap) {
+  const len = +res.headers.get('content-length');
+  if (len > cap) { res.body?.cancel().catch(() => {}); return null; }
+  if (!res.body) return new ArrayBuffer(0);
+  const reader = res.body.getReader();
+  const parts = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) { reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.byteLength; }
+  return out.buffer;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -409,6 +458,7 @@ const PTR_TYPES = { move: 'mouseMoved', down: 'mousePressed', up: 'mouseReleased
 
 async function handleInput(m) {
   if (S.tabId === null) return;
+  if (S.dialogOpen && m.t !== 'vp') return;
   if (m.t === 'vp') { // window size is not "control"
     S.vps.set(m.vid, { w: m.w | 0, h: m.h | 0 });
     if (m.drive || S.driver === null || S.driver === m.vid) { S.driver = m.vid; applyEmulation(); }
@@ -517,7 +567,14 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     if (Date.now() - S.lastViewerInput < 4000) {
       cdp('Page.handleJavaScriptDialog', { accept: true, promptText: params.defaultPrompt || '' }).catch(() => {});
       send({ t: 'dialog', kind: params.type, message: params.message });
+    } else {
+      // Opened by the person at the real tab: leave it to them, and don't pile up viewer input
+      // behind it (the page is frozen until it closes).
+      S.dialogOpen = true;
+      inq.length = 0;
     }
+  } else if (method === 'Page.javascriptDialogClosed') {
+    S.dialogOpen = false;
   } else if (method === 'Page.fileChooserOpened') {
     S.chooser = { backendNodeId: params.backendNodeId, at: Date.now() };
     send({ t: 'chooser', vid: S.lastVid, multiple: params.mode === 'selectMultiple' });
