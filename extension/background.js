@@ -40,6 +40,7 @@ const S = {
   intercepting: false,
   drag: null,            // in-page drag being played out for a viewer: {data, entered, at, start}
   dragIntercept: false,
+  xdrag: null,           // something dragged in from outside, hovering the mirror: {data, vid}
   lastPtr: null,
   error: '',
   topUrl: '',
@@ -165,6 +166,7 @@ async function stop(reason = '') {
   S.intercepting = false;
   S.drag = null;
   S.dragIntercept = false;
+  S.xdrag = null;
   for (const p of pending.values()) p(null);
   pending.clear();
   if (tabId !== null) {
@@ -392,6 +394,7 @@ function onServerMessage(ev) {
       break;
     case 'left':
       if (S.drag && S.lastVid === m.vid) endDrag('dragCancel').catch(() => {});
+      if (S.xdrag && S.xdrag.vid === m.vid) endExternalDrag();
       S.vps.delete(m.vid);
       if (S.driver === m.vid) {
         S.driver = [...S.vps.keys()].pop() ?? null;
@@ -459,6 +462,7 @@ let draining = false;
 function enqueue(m) {
   const last = inq[inq.length - 1];
   if (last && m.t === 'ptr' && m.type === 'move' && last.t === 'ptr' && last.type === 'move') { inq[inq.length - 1] = m; return; }
+  if (last && m.t === 'dragover' && last.t === 'dragover') { inq[inq.length - 1] = m; return; }
   if (last && m.t === 'wheel' && last.t === 'wheel' && last.i === m.i && last.f === m.f) {
     last.dx += m.dx; last.dy += m.dy; return;
   }
@@ -586,17 +590,30 @@ async function handleInput(m) {
     case 'files':
       await setFiles(m);
       break;
-    case 'drop': { // files / text dragged onto the mirror from outside the browser
+    // Files / text dragged onto the mirror from outside the browser. While hovering, the real page
+    // gets dragenter/dragover with stand-in data of the same types (so drop zones light up); the
+    // drop carries the real, uploaded files.
+    case 'dragover': {
       const p = await resolvePoint(m);
       if (!p) return;
-      const items = (Array.isArray(m.items) ? m.items : [])
-        .filter((it) => it && typeof it.mimeType === 'string' && typeof it.data === 'string')
-        .slice(0, 8).map((it) => ({ mimeType: it.mimeType.slice(0, 200), data: it.data.slice(0, 1e6) }));
-      const files = Array.isArray(m.paths) ? m.paths.filter((x) => typeof x === 'string') : [];
-      const data = { items, files, dragOperationsMask: DRAG_ALL };
-      for (const type of ['dragEnter', 'dragOver', 'drop']) {
-        await cdp('Input.dispatchDragEvent', { type, x: p.x, y: p.y, data, modifiers: m.m | 0 });
+      if (!S.xdrag) {
+        S.xdrag = { data: dragData(m), vid: m.vid };
+        await cdp('Input.dispatchDragEvent', { type: 'dragEnter', x: p.x, y: p.y, data: S.xdrag.data, modifiers: m.m | 0 });
       }
+      await cdp('Input.dispatchDragEvent', { type: 'dragOver', x: p.x, y: p.y, data: S.xdrag.data, modifiers: m.m | 0 });
+      break;
+    }
+    case 'dragleave':
+      await endExternalDrag();
+      break;
+    case 'drop': {
+      const p = await resolvePoint(m);
+      if (!p) { await endExternalDrag(); return; }
+      const data = dragData(m);
+      if (!S.xdrag) await cdp('Input.dispatchDragEvent', { type: 'dragEnter', x: p.x, y: p.y, data, modifiers: m.m | 0 });
+      S.xdrag = null;
+      await cdp('Input.dispatchDragEvent', { type: 'dragOver', x: p.x, y: p.y, data, modifiers: m.m | 0 });
+      await cdp('Input.dispatchDragEvent', { type: 'drop', x: p.x, y: p.y, data, modifiers: m.m | 0 });
       break;
     }
   }
@@ -610,6 +627,22 @@ async function handleInput(m) {
 // dragover, drop and dragend, with its own DataTransfer data. Only armed while a viewer's button
 // is down, so drags made by the person at the real tab stay native.
 const DRAG_ALL = 1 | 2 | 16; // copy | link | move
+function dragData(m) {
+  const items = (Array.isArray(m.items) ? m.items : [])
+    .filter((it) => it && typeof it.mimeType === 'string' && typeof it.data === 'string')
+    .slice(0, 16).map((it) => ({ mimeType: it.mimeType.slice(0, 200), data: it.data.slice(0, 1e6) }));
+  const files = Array.isArray(m.paths) ? m.paths.filter((x) => typeof x === 'string') : [];
+  return { items, files, dragOperationsMask: DRAG_ALL };
+}
+// The external drag left the mirror (or was abandoned): hovering off the page gives the drop
+// zone its dragleave; the cancel then closes the drag session.
+async function endExternalDrag() {
+  const d = S.xdrag;
+  if (!d) return;
+  S.xdrag = null;
+  await cdp('Input.dispatchDragEvent', { type: 'dragOver', x: -50, y: -50, data: d.data }).catch(() => {});
+  await cdp('Input.dispatchDragEvent', { type: 'dragCancel', x: -50, y: -50, data: d.data }).catch(() => {});
+}
 async function setDragIntercept(on) {
   if (S.dragIntercept === on || S.tabId === null) return;
   S.dragIntercept = on;

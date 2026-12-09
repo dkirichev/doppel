@@ -314,6 +314,33 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// While files are dragged over the mirror their contents aren't readable yet (the browser only
+// reveals them on drop), but the real page's drop zone should still react: it's shown empty
+// stand-in files whose extensions give the same MIME types. The real files replace them on drop.
+const STANDIN_EXT = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg',
+  'image/avif': 'avif', 'image/bmp': 'bmp', 'image/x-icon': 'ico', 'image/heic': 'heic', 'image/tiff': 'tiff',
+  'application/pdf': 'pdf', 'text/plain': 'txt', 'text/csv': 'csv', 'text/html': 'html', 'text/markdown': 'md',
+  'text/css': 'css', 'text/javascript': 'js', 'application/json': 'json', 'application/xml': 'xml', 'text/xml': 'xml',
+  'application/zip': 'zip', 'application/gzip': 'gz', 'application/x-tar': 'tar', 'application/x-7z-compressed': '7z',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'audio/mpeg': 'mp3', 'audio/wav': 'wav',
+  'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/mp4': 'm4a', 'font/woff2': 'woff2', 'font/ttf': 'ttf',
+  'application/msword': 'doc', 'application/vnd.ms-excel': 'xls', 'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/rtf': 'rtf', 'application/epub+zip': 'epub',
+};
+function standIn(type) {
+  const ext = STANDIN_EXT[type];
+  const file = path.join(UPLOAD_DIR, 'standin', ext ? `file.${ext}` : 'file');
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '');
+  }
+  return file;
+}
+
 // Files picked in the mirror arrive over the viewer's WebSocket: [u32 header length][JSON][bytes].
 function onUpload(ws, buf) {
   if (buf.length < 4 || buf.length > MAX_UPLOAD) return;
@@ -433,7 +460,7 @@ function onHostBinary(buf) {
   }
 }
 
-const INPUT = new Set(['ptr', 'wheel', 'key', 'text', 'val', 'scroll', 'vp', 'hist', 'nav', 'files', 'drop']);
+const INPUT = new Set(['ptr', 'wheel', 'key', 'text', 'val', 'scroll', 'vp', 'hist', 'nav', 'files', 'drop', 'dragover', 'dragleave']);
 
 function onViewer(ws) {
   const vid = nextVid++;
@@ -488,6 +515,16 @@ function onViewer(ws) {
     if (m.t === 'files' || m.t === 'drop') {
       m.paths = (Array.isArray(m.tokens) ? m.tokens : []).map((tk) => uploads.get(tk)).filter(Boolean);
       delete m.tokens;
+    }
+    if (m.t === 'dragover') {
+      const kinds = Array.isArray(m.kinds) ? m.kinds.slice(0, 16) : [];
+      m.paths = [];
+      m.items = [];
+      for (const k of kinds) {
+        const type = k && typeof k.type === 'string' ? k.type.slice(0, 200) : '';
+        if (k && k.k === 'f') { try { m.paths.push(standIn(type)); } catch {} } else if (type) m.items.push({ mimeType: type, data: '' });
+      }
+      delete m.kinds;
     }
     toHost({ t: 'in', vid, m });
   });

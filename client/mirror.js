@@ -953,7 +953,10 @@
     for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) doc.addEventListener(t, onPointer, o);
     // The viewer's own browser never runs a drag on the mirror (that would swallow the mouse
     // events): drags happen on the real page, driven by the forwarded pointer.
-    for (const t of ['click', 'auxclick', 'dblclick', 'submit', 'dragstart', 'dragover']) doc.addEventListener(t, prevent, o);
+    for (const t of ['click', 'auxclick', 'dblclick', 'submit', 'dragstart']) doc.addEventListener(t, prevent, o);
+    doc.addEventListener('dragenter', onDragEnter, o);
+    doc.addEventListener('dragover', onDragOver, o);
+    doc.addEventListener('dragleave', onDragLeave, o);
     doc.addEventListener('drop', onDrop, o);
     doc.addEventListener('wheel', onWheel, o);
     doc.addEventListener('keydown', onKey, o);
@@ -1013,8 +1016,38 @@
   }
   // Files or text dragged onto the mirror from outside (the desktop, another app or tab) are
   // dropped on the real page at the same spot.
+  // While something from outside hovers the mirror, the real page sees it hover too (its drop
+  // zone lights up). Only the kinds/types are readable until the drop. dragenter on the new
+  // element comes before dragleave on the old one, so the count only reaches 0 on leaving the
+  // window; a short grace covers moves between frames (separate documents).
+  let dragDepth = 0, dragLeaveTimer = 0, dragHover = null, dragHoverQueued = false;
+  function onDragEnter(e) {
+    dragDepth++;
+    onDragOver(e);
+  }
+  function onDragOver(e) {
+    e.preventDefault();
+    clearTimeout(dragLeaveTimer);
+    const dt = e.dataTransfer;
+    if (!live() || !dt) return;
+    const kinds = [...dt.items].slice(0, 16).map((it) => ({ k: it.kind === 'file' ? 'f' : 's', type: it.type }));
+    dragHover = { t: 'dragover', ...where(e, targetOf(e)), kinds, m: mods(e) };
+    if (!dragHoverQueued) {
+      dragHoverQueued = true;
+      RAF(() => { dragHoverQueued = false; if (dragHover) { send(dragHover); dragHover = null; } });
+    }
+  }
+  function onDragLeave() {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth) return;
+    clearTimeout(dragLeaveTimer);
+    dragLeaveTimer = setTimeout(() => { dragHover = null; send({ t: 'dragleave' }); }, 60);
+  }
   function onDrop(e) {
     e.preventDefault();
+    dragDepth = 0;
+    clearTimeout(dragLeaveTimer);
+    dragHover = null;
     const dt = e.dataTransfer;
     if (!live() || !dt) return;
     const w = where(e, targetOf(e));
@@ -1028,6 +1061,7 @@
     (async () => {
       const tokens = files.length ? await upload(files) : [];
       if (items.length || tokens.length) send({ t: 'drop', ...w, items, tokens, m: mods(e) });
+      else send({ t: 'dragleave' });
     })();
   }
   function openChooser(multiple) {

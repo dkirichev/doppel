@@ -78,6 +78,35 @@ await R.check('files + text dropped onto the mirror reach the real page', async 
   const still = await viewQ(() => location.pathname);
   return { ok: !!out && out.includes('file drop.txt dropped bytes') && out.includes('text hello drop') && still === '/dnd.html', info: JSON.stringify(out) };
 });
+await R.check('files dragged over the mirror light up the real drop zone, and off again on leaving', async () => {
+  await realQ(() => { document.getElementById('out').textContent = ''; });
+  const z = await center('#zone');
+  const cdp = await view.createCDPSession();
+  const png = new URL('./out/photo.png', import.meta.url).pathname;
+  (await import('node:fs')).writeFileSync(png, 'PNGDATA');
+  const data = { items: [], files: [png], dragOperationsMask: 1 };
+  const isOver = () => realQ(() => document.getElementById('zone').classList.contains('over'));
+  await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', x: 5, y: 5, data });
+  for (let i = 0; i <= 5; i++) { await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', x: 5 + (z.x - 5) * i / 5, y: 5 + (z.y - 5) * i / 5, data }); await sleep(40); }
+  const lit = await waitFor(() => isOver(), { timeout: 5000 });
+  const saw = await realQ(() => zoneSaw);
+  const mirrorLit = await waitFor(() => viewQ(() => getComputedStyle(document.getElementById('zone')).borderTopColor === 'rgb(0, 128, 0)'), { timeout: 5000 });
+  // out of the viewer's window
+  await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', x: -20, y: -20, data });
+  await cdp.send('Input.dispatchDragEvent', { type: 'dragCancel', x: -20, y: -20, data });
+  const off = await waitFor(async () => !(await isOver()), { timeout: 5000 });
+  // back in, then drop
+  await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', x: z.x, y: z.y, data });
+  await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', x: z.x, y: z.y, data });
+  const lit2 = await waitFor(() => isOver(), { timeout: 5000 });
+  await cdp.send('Input.dispatchDragEvent', { type: 'drop', x: z.x, y: z.y, data });
+  const out = await waitFor(() => realQ(() => document.getElementById('out').textContent.includes('photo.png') && document.getElementById('out').textContent), { timeout: 8000 });
+  const after = await isOver();
+  return {
+    ok: lit === true && mirrorLit === true && saw === 'Files|file:image/png' && off === true && lit2 === true && !!out && out.includes('photo.png PNGDATA') && !after,
+    info: `lit=${lit} mirrorLit=${mirrorLit} saw=${saw} off=${off} relit=${lit2} drop=${JSON.stringify(out)} litAfterDrop=${after}`,
+  };
+});
 await R.check('no errors in mirror console', async () => {
   const bad = logs.filter((l) => /error|PAGEERROR/i.test(l));
   return { ok: bad.length === 0, info: bad.slice(0, 3).join(' | ') };
