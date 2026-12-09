@@ -313,6 +313,33 @@ await R.check('path typed into the mirror address bar navigates the real tab', a
   await waitFor(() => viewQ(() => !!document.getElementById('h')), { timeout: 8000 });
   return { ok: r === true && m === true };
 });
+await R.check('mirror opened by another extension (e.g. Claude in Chrome) navigates the real tab', async () => {
+  const v4 = await browser.newPage();
+  await v4.goto(`http://localhost:${XAPP}/xframe.html?ext`);
+  // chrome.tabs.update from an extension: Sec-Fetch-Site is cross-site, initiator chrome-extension://
+  await worker.evaluate(async (from, to) => {
+    const [t] = await chrome.tabs.query({ url: from });
+    await chrome.tabs.update(t.id, { url: to });
+  }, `http://localhost:${XAPP}/xframe.html?ext`, `http://localhost:${MIRROR}/page2.html`);
+  const r = await waitFor(() => realQ(() => location.pathname === '/page2.html'), { timeout: 8000 });
+  const m = await waitFor(() => v4.evaluate(() => document.getElementById('p2')?.textContent === 'Second page'), { timeout: 8000 });
+  await v4.close();
+  await real.goto(`http://127.0.0.1:${APP}/app.html`);
+  await waitFor(() => viewQ(() => !!document.getElementById('h')), { timeout: 8000 });
+  return { ok: r === true && m === true };
+});
+await R.check('security: a link clicked on another website cannot steer the real tab', async () => {
+  const before = real.url();
+  const other = await browser.newPage();
+  await other.goto(`http://localhost:${XAPP}/xframe.html?link`);
+  await other.evaluate((u) => { const a = document.createElement('a'); a.href = u; a.id = 'xl'; a.textContent = 'go'; document.body.prepend(a); }, `http://localhost:${MIRROR}/page2.html`);
+  await Promise.all([other.waitForNavigation().catch(() => {}), other.click('#xl')]);
+  await sleep(2500);
+  const after = real.url();
+  await other.close();
+  await view.bringToFront();
+  return { ok: before === after, info: after };
+});
 await R.check('second viewer gets full snapshot', async () => {
   const v2 = await browser.newPage();
   await v2.goto(`http://localhost:${MIRROR}/`, { waitUntil: 'load' });

@@ -8,6 +8,21 @@ const settings = { ...DEFAULTS };
 const ready = chrome.storage.local.get(DEFAULTS).then((v) => Object.assign(settings, v));
 chrome.action.setBadgeText({ text: '' }); // a fresh worker has no session
 
+// When another extension (Claude in Chrome, an automation tool) opens the mirror at some path,
+// Chrome sends the request as Sec-Fetch-Site: cross-site, exactly like a link on a random
+// website, so the server won't let it steer the real tab. Chrome does record who started it:
+// `initiator` is chrome-extension://<id>, which no web page can forge. Report those loads so the
+// server treats them like a typed address. (Any extension allowed to do this can already steer
+// tabs directly, so it gains nothing new.)
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+chrome.webRequest.onBeforeRequest.addListener((d) => {
+  if (!S.ws || !d.initiator?.startsWith('chrome-extension://')) return;
+  let u;
+  try { u = new URL(d.url); } catch { return; }
+  if (!LOOPBACK.has(u.hostname) || u.port !== String(settings.port)) return;
+  send({ t: 'xnav', path: u.pathname + u.search });
+}, { urls: ['http://*/*'], types: ['main_frame'] });
+
 const S = {
   tabId: null,
   ws: null,

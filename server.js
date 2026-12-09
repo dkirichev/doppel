@@ -45,6 +45,18 @@ let nextVid = 1;
 const uploads = new Map(); // token -> absolute path
 let uploadBytes = 0;
 const navTokens = new Map(); // one-time tokens allowing a freshly opened mirror to steer the tab
+// Mirror loads started by a Chrome extension (Claude in Chrome, automation tools). Chrome labels
+// them Sec-Fetch-Site: cross-site, same as a link on any website, so the bootstrap can't trust
+// them; the Doppel extension sees their unforgeable webRequest initiator and reports them here.
+const extNavs = [];
+function takeExtNav(path) {
+  const now = Date.now();
+  while (extNavs.length && now - extNavs[0].at > 15000) extNavs.shift();
+  const i = extNavs.findIndex((e) => e.path === path);
+  if (i < 0) return false;
+  extNavs.splice(i, 1);
+  return true;
+}
 
 
 // ---------------------------------------------------------------------------------------------
@@ -386,6 +398,12 @@ function onHost(ws) {
         }
         broadcast(s);
         break;
+      case 'xnav': // another extension opened the mirror at this path (see background.js)
+        if (typeof m.path === 'string') {
+          extNavs.push({ path: m.path, at: Date.now() });
+          if (extNavs.length > 32) extNavs.shift();
+        }
+        break;
       case 'px': broadcast(s, true); break;
       case 'grab': broadcast(s, true); break;
       case 'ops': case 'gone': case 'furl': case 'dialog': case 'chooser':
@@ -433,16 +451,31 @@ function onViewer(ws) {
     let m;
     try { m = JSON.parse(data.toString()); } catch { return; }
     if (m.t === 'hello') {
-      const trusted = typeof m.nt === 'string' && navTokens.delete(m.nt);
+      const path = typeof m.path === 'string' ? m.path : '/';
+      const reqPath = path.split('#')[0]; // the fragment never reaches the network
+      let trusted = typeof m.nt === 'string' && navTokens.delete(m.nt);
+      if (!trusted) trusted = takeExtNav(reqPath);
       ws.vp = { t: 'vp', w: m.w | 0, h: m.h | 0, drive: trusted };
       if (!host) return;
       toHost({ t: 'in', vid, m: ws.vp });
       toHost({ t: 'join', vid });
       // Typing a path in the mirror's address bar navigates the real tab there.
-      const origin = topOrigin();
-      if (trusted && origin && typeof m.path === 'string' && m.path !== '/' && !m.path.startsWith('/__doppel/')) {
+      const steer = () => {
+        const origin = topOrigin();
+        if (!host || ws.readyState !== 1 || !origin || path === '/' || path.startsWith('/__doppel/')) return;
         const cur = new URL(topUrl);
-        if (cur.pathname + cur.search + cur.hash !== m.path) toHost({ t: 'in', vid, m: { t: 'nav', url: origin + m.path } });
+        if (cur.pathname + cur.search + cur.hash !== path) toHost({ t: 'in', vid, m: { t: 'nav', url: origin + path } });
+      };
+      if (trusted) steer();
+      else if (path !== '/') {
+        // The extension's report normally lands long before the page boots, but it travels a
+        // different pipe than the page load: give it a moment before deciding.
+        let tries = 0;
+        const again = () => {
+          if (takeExtNav(reqPath)) { ws.vp.drive = true; toHost({ t: 'in', vid, m: ws.vp }); steer(); }
+          else if (++tries < 4) setTimeout(again, 150);
+        };
+        setTimeout(again, 150);
       }
       return;
     }

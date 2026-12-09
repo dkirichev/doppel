@@ -11,7 +11,7 @@ Doppel shares a **real tab** from your Chrome (with your logins, cookies and sta
 - **Identical DOM.** Same elements, attributes, text, shadow roots, iframes, title and favicon. Open DevTools on the mirror and you see the original page's markup. There is no toolbar, wrapper or extra element.
 - **Identical look.** Same stylesheets, fonts, images and layout. The real tab is laid out at the viewer's window size, so responsive designs match pixel for pixel.
 - **Fully interactive.** Clicks, typing, scrolling, hovering, drag-select, right-click, forms, file uploads and back/forward are all forwarded to the real tab as genuine (trusted) browser input. The mirror updates live.
-- **The address bar follows along.** When the real tab is on `/wiki/Cat`, the mirror is on `localhost:8787/wiki/Cat`. Type a path there yourself and the real tab navigates to it.
+- **The address bar follows along.** When the real tab is on `/wiki/Cat`, the mirror is on `localhost:8787/wiki/Cat`. Type a path there (or have an extension like Claude in Chrome open one) and the real tab navigates to it.
 
 Because the mirror is real DOM, automation and accessibility tools (screen readers, Claude in Chrome, Playwright, `document.querySelector`) work on it exactly as they would on the original site.
 
@@ -93,7 +93,7 @@ What Doppel does to keep it that way:
 - In LAN mode, other devices can't use the proxy to reach addresses on your machine or network (router, dev servers, Docker…), except the shared page's own.
 - The mirror can't be framed by other sites (`frame-ancestors 'self'`).
 - None of the mirrored page's scripts can execute on `localhost`, and nothing the proxy fetches can ever be rendered there as a page.
-- A mirror opened by *another website* (e.g. via `window.open`) can't steer the shared tab to a URL of its choosing.
+- A mirror opened by *another website* (a link, `window.open`, a form, a redirect) can't steer the shared tab to a URL of its choosing. Chrome labels those loads `Sec-Fetch-Site: cross-site`, and so it labels loads started by extensions too; Doppel tells the two apart with the request's `initiator` (`chrome-extension://…`), which web pages can't forge. Any extension that can do this could already steer your tabs directly.
 - Native dialogs (`alert`/`confirm`) and file pickers triggered by a viewer are handled so they never get stuck on the host screen. File pickers open on the viewer's side instead.
 
 ## What's mirrored, and what isn't
