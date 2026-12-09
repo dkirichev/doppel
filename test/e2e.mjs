@@ -303,6 +303,16 @@ await R.check('back button in mirror → real goes back', async () => {
   const m = await waitFor(() => viewQ(() => !!document.getElementById('h')), { timeout: 8000 });
   return { ok: r === true && m === true, info: await realQ(() => location.pathname) };
 });
+await R.check('path typed into the mirror address bar navigates the real tab', async () => {
+  const v3 = await browser.newPage();
+  await v3.goto(`http://localhost:${MIRROR}/page2.html`, { waitUntil: 'load' }); // like typing it: Sec-Fetch-Site: none
+  const r = await waitFor(() => realQ(() => location.pathname === '/page2.html'), { timeout: 8000 });
+  const m = await waitFor(() => v3.evaluate(() => document.getElementById('p2')?.textContent === 'Second page'), { timeout: 8000 });
+  await v3.close();
+  await real.goto(`http://127.0.0.1:${APP}/app.html`);
+  await waitFor(() => viewQ(() => !!document.getElementById('h')), { timeout: 8000 });
+  return { ok: r === true && m === true };
+});
 await R.check('second viewer gets full snapshot', async () => {
   const v2 = await browser.newPage();
   await v2.goto(`http://localhost:${MIRROR}/`, { waitUntil: 'load' });

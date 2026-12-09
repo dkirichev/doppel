@@ -194,6 +194,7 @@ function bootstrap(req, res) {
   // real tab to its own path. A page opened by another website (window.open) may not.
   const site = req.headers['sec-fetch-site'];
   const trusted = site ? site === 'none' || site === 'same-origin' : LAN && keyOk(req);
+  if (DEBUG) log(`bootstrap ${req.url} sec-fetch-site=${site} sec-fetch-user=${req.headers['sec-fetch-user']} trusted=${trusted}`);
   let token = '';
   if (trusted) {
     token = crypto.randomBytes(12).toString('hex');

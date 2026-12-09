@@ -11,7 +11,7 @@ Doppel shares a **real tab** from your Chrome (with your logins, cookies and sta
 - **Identical DOM.** Same elements, attributes, text, shadow roots, iframes, title and favicon. Open DevTools on the mirror and you see the original page's markup. There is no toolbar, wrapper or extra element.
 - **Identical look.** Same stylesheets, fonts, images and layout. The real tab is laid out at the viewer's window size, so responsive designs match pixel for pixel.
 - **Fully interactive.** Clicks, typing, scrolling, hovering, drag-select, right-click, forms, file uploads and back/forward are all forwarded to the real tab as genuine (trusted) browser input. The mirror updates live.
-- **The address bar follows along.** When the real tab is on `/wiki/Cat`, the mirror is on `localhost:8787/wiki/Cat`. Type a path there and the real tab navigates to it.
+- **The address bar follows along.** When the real tab is on `/wiki/Cat`, the mirror is on `localhost:8787/wiki/Cat`. Type a path there yourself and the real tab navigates to it.
 
 Because the mirror is real DOM, automation and accessibility tools (screen readers, Claude in Chrome, Playwright, `document.querySelector`) work on it exactly as they would on the original site.
 
