@@ -93,7 +93,8 @@ What Doppel does to keep it that way:
 - In LAN mode, other devices can't use the proxy to reach addresses on your machine or network (router, dev servers, Docker…), except the shared page's own.
 - The mirror can't be framed by other sites (`frame-ancestors 'self'`).
 - None of the mirrored page's scripts can execute on `localhost`, and nothing the proxy fetches can ever be rendered there as a page.
-- A mirror opened by *another website* (a link, `window.open`, a form, a redirect) can't steer the shared tab to a URL of its choosing. Chrome labels those loads `Sec-Fetch-Site: cross-site`, and so it labels loads started by extensions too; Doppel tells the two apart with the request's `initiator` (`chrome-extension://…`), which web pages can't forge. Any extension that can do this could already steer your tabs directly.
+- A mirror opened by *another website* (a link, `window.open`, a form, a meta refresh) can't steer the shared tab to a URL of its choosing. Chrome labels those loads `Sec-Fetch-Site: cross-site`, and so it labels loads started by extensions too; Doppel tells the two apart with the request's `initiator` (`chrome-extension://…`), which web pages can't forge. Any extension that can do this could already steer your tabs directly.
+  - Not covered: Chrome labels a mirror link opened *from another app* (email, chat) the same as an address you typed, and likewise a redirect at the end of a page load you started yourself. So while you're sharing, don't open `localhost:8787/…` links other people send you.
 - Native dialogs (`alert`/`confirm`) and file pickers triggered by a viewer are handled so they never get stuck on the host screen. File pickers open on the viewer's side instead.
 
 ## What's mirrored, and what isn't
@@ -125,14 +126,18 @@ client/
   sw.js          service worker: routes asset requests through your session
 server.js      HTTP + WebSocket relay
 test/
-  e2e.mjs        40 end-to-end checks on a fixture app (fidelity + every input path)
+  e2e.mjs        50 end-to-end checks on a fixture app (fidelity + every input path)
+  dnd.mjs        drag-and-drop: in-page drags, pointer drags, files hovering/dropped from outside
   sites.mjs      real-website fidelity: DOM diff + pixel diff, real tab vs mirror
+  stress.mjs     mutation flood (60s, or pass seconds); long-lived + late-joining viewers must stay identical
+  perf.mjs       CPU cost of sharing on a heavy page (default YouTube)
+  quirks.mjs     quirks-mode page fidelity
   host.mjs       demo: share a page from a test browser, e.g. `npm run demo -- https://example.com`
 ```
 
 ```bash
 npm install
-npm test                # e2e twice: shared tab in the background, and in its own window
+npm test                # e2e + drag-and-drop, each twice: shared tab in the background, and in its own window
 npm run test:sites      # DOM + screenshot comparison on ~10 real sites
 ```
 
