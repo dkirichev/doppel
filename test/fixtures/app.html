@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>Fixture App</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  #scroller { height: 120px; overflow: auto; border: 1px solid #999; }
+  #scroller div { height: 40px; }
+  .menu .sub { display: none; }
+  .menu.open .sub { display: block; }
+  x-card { display: block; border: 1px solid #ccc; padding: 4px; }
+  #tall { height: 1500px; background: linear-gradient(#fff, #ddf); }
+</style>
+<script>window.appBooted = true;</script>
+</head>
+<body>
+  <h1 id="h">Hello <em>fixture</em></h1>
+  <p class="cssinjs" id="cij">CSS in JS</p>
+  <p class="adopted" id="adp">Adopted sheet</p>
+  <p class="linked" id="lnk">Linked stylesheet <img id="logo" src="/logo.svg" width="20" height="20" alt="logo"></p>
+  <form id="form" onsubmit="event.preventDefault(); document.getElementById('submitted').textContent = 'yes'">
+    <input id="name" name="name" placeholder="Name" autocomplete="off">
+    <span id="echo"></span>
+    <textarea id="msg"></textarea>
+    <select id="color"><option>red</option><option>green</option><option>blue</option></select>
+    <label><input type="checkbox" id="agree"> agree</label>
+    <button id="submit">Submit</button> <span id="submitted">no</span>
+  </form>
+  <button id="inc" onclick="this.nextElementSibling.textContent = ++window.count">+1</button><span id="count">0</span>
+  <button id="rclick">right-click me</button><span id="rc">0</span>
+  <div class="menu" id="menu"><span>Hover menu</span><div class="sub" id="sub">Submenu item</div></div>
+  <div id="scroller"></div>
+  <x-card id="card"><span slot="title">Slotted title</span></x-card>
+  <x-secret id="secret"></x-secret>
+  <div id="ce" contenteditable="true">Editable</div>
+  <canvas id="cv" width="120" height="60"></canvas>
+  <dialog id="dlg"><p>Modal dialog</p><button id="close" onclick="this.closest('dialog').close()">Close</button></dialog>
+  <button id="openDlg" onclick="document.getElementById('dlg').showModal()">Open dialog</button>
+  <a id="nav" href="/page2.html">Go to page 2</a>
+  <a id="spa" href="#" onclick="event.preventDefault(); history.pushState({}, '', '/spa-route'); document.getElementById('h').textContent = 'SPA route'">SPA nav</a>
+  <iframe id="same" src="/frame.html" width="300" height="80"></iframe>
+  <iframe id="cross" src="XORIGIN/xframe.html" width="300" height="80"></iframe>
+  <input type="file" id="file"><span id="fname"></span>
+  <input type="file" id="hiddenFile" style="display:none"><button id="pick" onclick="document.getElementById('hiddenFile').click()">Pick file</button><span id="hname"></span>
+  <button id="alertBtn" onclick="alert('hi'); confirm('sure?'); this.nextElementSibling.textContent = 'after'">Alert</button><span id="alertOut"></span>
+  <div id="later"></div>
+  <div id="tall"></div>
+<script>
+  window.count = 0;
+  document.getElementById('name').addEventListener('input', (e) => {
+    document.getElementById('echo').textContent = e.target.value + (e.isTrusted ? '' : '(untrusted)');
+  });
+  document.getElementById('rclick').addEventListener('contextmenu', (e) => { e.preventDefault(); document.getElementById('rc').textContent = '1'; });
+  document.getElementById('menu').addEventListener('mouseenter', (e) => e.currentTarget.classList.add('open'));
+  document.getElementById('menu').addEventListener('mouseleave', (e) => e.currentTarget.classList.remove('open'));
+  const sc = document.getElementById('scroller');
+  for (let i = 0; i < 30; i++) { const d = document.createElement('div'); d.textContent = 'row ' + i; sc.append(d); }
+  // CSS-in-JS
+  const st = document.createElement('style');
+  document.head.append(st);
+  st.sheet.insertRule('.cssinjs { color: rgb(255, 0, 0); }');
+  // adoptedStyleSheets
+  const ad = new CSSStyleSheet();
+  ad.replaceSync('.adopted { color: rgb(0, 128, 0); }');
+  document.adoptedStyleSheets = [ad];
+  // web components
+  customElements.define('x-card', class extends HTMLElement {
+    constructor() {
+      super();
+      const r = this.attachShadow({ mode: 'open' });
+      const s = new CSSStyleSheet();
+      s.replaceSync('b { color: rgb(0, 0, 255); }');
+      r.adoptedStyleSheets = [s];
+      r.innerHTML = '<b id="inshadow">Shadow content</b> <slot name="title"></slot> <button id="sbtn">shadow +1</button><i id="scount">0</i>';
+      r.getElementById('sbtn').addEventListener('click', () => { r.getElementById('scount').textContent = String(+r.getElementById('scount').textContent + 1); });
+    }
+  });
+  customElements.define('x-secret', class extends HTMLElement {
+    constructor() { super(); const r = this.attachShadow({ mode: 'closed' }); r.innerHTML = '<span>closed shadow text</span>'; }
+  });
+  // canvas
+  const ctx = document.getElementById('cv').getContext('2d');
+  ctx.fillStyle = 'rgb(255,0,0)'; ctx.fillRect(0, 0, 120, 60);
+  for (const [inp, out] of [['file', 'fname'], ['hiddenFile', 'hname']]) {
+    document.getElementById(inp).addEventListener('change', async (e) => {
+      const f = e.target.files[0];
+      document.getElementById(out).textContent = f.name + ':' + (await f.text()).trim();
+    });
+  }
+  // late DOM
+  setTimeout(() => { document.getElementById('later').innerHTML = '<ul><li>one</li><li>two</li></ul>'; }, 300);
+</script>
+</body>
+</html>

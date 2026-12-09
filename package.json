@@ -1,0 +1,21 @@
+{
+  "name": "tab-mirror",
+  "version": "1.0.0",
+  "description": "Mirror a real Chrome tab to a local web page where others can watch and control it.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "lan": "node server.js --lan",
+    "test": "node test/e2e.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "diff": "^9.0.0",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "puppeteer": "^24.43.1"
+  }
+}
