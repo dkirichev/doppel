@@ -10,7 +10,7 @@ Doppel shares a **real tab** from your Chrome (with your logins, cookies and sta
 
 - **Identical DOM.** Same elements, attributes, text, shadow roots, iframes, title and favicon. Open DevTools on the mirror and you see the original page's markup. There is no toolbar, wrapper or extra element.
 - **Identical look.** Same stylesheets, fonts, images and layout. The real tab is laid out at the viewer's window size, so responsive designs match pixel for pixel.
-- **Fully interactive.** Clicks, typing, scrolling, hovering, drag-select, right-click, forms, file uploads and back/forward are all forwarded to the real tab as genuine (trusted) browser input. The mirror updates live.
+- **Fully interactive.** Clicks, typing, scrolling, hovering, drag-select, drag-and-drop (inside the page, and files or text dropped in from your desktop), right-click, forms, file uploads and back/forward are all forwarded to the real tab as genuine (trusted) browser input. The mirror updates live.
 - **The address bar follows along.** When the real tab is on `/wiki/Cat`, the mirror is on `localhost:8787/wiki/Cat`. Type a path there (or have an extension like Claude in Chrome open one) and the real tab navigates to it.
 
 Because the mirror is real DOM, automation and accessibility tools (screen readers, Claude in Chrome, Playwright, `document.querySelector`) work on it exactly as they would on the original site.
@@ -32,7 +32,7 @@ Because the mirror is real DOM, automation and accessibility tools (screen reade
 2. **Relay.** The extension sends the stream to the local Doppel server, which fans it out to viewers.
 3. **Rebuild.** The mirror page rebuilds the exact DOM. The page's `<script>` tags and `onclick` attributes stay in the DOM, identical to the original, but a nonce-based Content-Security-Policy guarantees none of them run. Only the mirror's own client runs, and it removes its own `<script>` tag first.
 4. **Assets.** A service worker catches every image, stylesheet and font request. The original URLs stay untouched in the DOM, and the request is routed through the extension, which fetches it **inside your real browser session**. Logged-in images and private CDNs work.
-5. **Input.** Viewer input is mapped to the *same element* in the real tab (robust to small layout differences) and injected via the Chrome debugger API as real, trusted mouse/keyboard events.
+5. **Input.** Viewer input is mapped to the *same element* in the real tab (robust to small layout differences) and injected via the Chrome debugger API as real, trusted mouse/keyboard events. HTML5 drags are played out through Chrome's drag interception (the page gets the full `dragstart` → `drop` → `dragend` sequence with its own data), and files dropped on the mirror are uploaded and dropped on the real page at the same spot.
 6. **Pixels.** Canvas, WebGL and video have no DOM content, so Doppel streams their pixels from the real tab into the mirrored `<canvas>`/`<video>` elements. The DOM is still unchanged.
 
 ## Setup
@@ -109,7 +109,7 @@ Known limits:
 - **Dialogs (`alert`/`confirm`)** caused by a viewer are accepted automatically. Ones the page opens on its own wait for someone at the real tab.
 - **Canvas/video in a background tab** come through as periodic snapshots instead of a live stream (Chrome doesn't render tabs that aren't on screen), and cross-origin video can't be read that way. For smooth video, give the shared tab its own window.
 - **Native browser UI** isn't part of the page: autofill dropdowns, the native `<select>` popup (the viewer gets its own), permission prompts, and the browser's own right-click menu.
-- **Drag-and-drop** between elements (HTML5 DnD) isn't forwarded yet.
+- **Drag-and-drop out of the mirror** (into another app or tab) isn't supported. Drags inside the page and drops into it are. While files are dragged over the mirror, the real page's drop zone doesn't light up until the drop.
 - **Pages with a `<meta http-equiv="Content-Security-Policy">`** (uncommon) apply that policy to the mirror as well. If it pins resources to the page's own domain, a few of them may not load in the mirror.
 - **DevTools-level inspection** of the mirror (network tab, JS globals, service worker list) shows it's a mirror. The DOM and the rendering don't.
 

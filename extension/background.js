@@ -38,6 +38,9 @@ const S = {
   casting: false,
   chooser: null,         // {backendNodeId, at}
   intercepting: false,
+  drag: null,            // in-page drag being played out for a viewer: {data, entered, at, start}
+  dragIntercept: false,
+  lastPtr: null,
   error: '',
   topUrl: '',
   paths: new Map(),      // frameId -> window index path from top (for linking iframes)
@@ -160,6 +163,8 @@ async function stop(reason = '') {
   S.viewers = 0;
   S.chooser = null;
   S.intercepting = false;
+  S.drag = null;
+  S.dragIntercept = false;
   for (const p of pending.values()) p(null);
   pending.clear();
   if (tabId !== null) {
@@ -386,6 +391,7 @@ function onServerMessage(ev) {
       for (const f of S.ports.keys()) ask(f, { q: 'media' }, 50);
       break;
     case 'left':
+      if (S.drag && S.lastVid === m.vid) endDrag('dragCancel').catch(() => {});
       S.vps.delete(m.vid);
       if (S.driver === m.vid) {
         S.driver = [...S.vps.keys()].pop() ?? null;
@@ -459,9 +465,17 @@ function enqueue(m) {
   inq.push(m);
   if (!draining) drain();
 }
+// Mouse moves aren't awaited: a background tab holds each one until it next paints, which
+// can be a second away, and input behind it would queue up. Presses and releases flush held
+// moves in order inside Chrome, so ordering holds; at most two are in flight (the rest coalesce).
+const movesInFlight = new Set();
 async function drain() {
   draining = true;
   while (inq.length) {
+    if (movesInFlight.size >= 2 && inq[0].t === 'ptr' && inq[0].type === 'move') {
+      await Promise.race(movesInFlight);
+      continue;
+    }
     const m = inq.shift();
     try { await handleInput(m); } catch (e) { /* keep going */ }
   }
@@ -490,16 +504,36 @@ async function handleInput(m) {
     case 'ptr': {
       const type = PTR_TYPES[m.type];
       if (!type) return;
-      if (type === 'mousePressed') await armInterception();
+      if (type === 'mousePressed') { await armInterception(); await setDragIntercept(true); }
       const p = await resolvePoint(m);
       if (!p) return;
+      if (S.drag && type !== 'mousePressed') {
+        // Button already up (released outside the viewer's window): like a native drag dropped
+        // over nothing, it's cancelled.
+        if (type === 'mouseMoved' && !(m.bs & 1)) await endDrag('dragCancel');
+        else await dragTo(type, p, m.m | 0);
+        return;
+      }
       if (type === 'mousePressed' && m.b === 2) for (const f of S.ports.keys()) ask(f, { q: 'ctx' }, 1);
+      S.lastPtr = p;
       const bs = m.bs | 0;
       const button = type === 'mouseMoved' ? (bs & 1 ? 'left' : bs & 4 ? 'middle' : bs & 2 ? 'right' : 'none') : (BUTTONS[m.b] || 'left');
-      await cdp('Input.dispatchMouseEvent', {
+      const sent = cdp('Input.dispatchMouseEvent', {
         type, x: p.x, y: p.y, button, buttons: bs, clickCount: type === 'mouseMoved' ? 0 : Math.max(1, m.cc | 0), modifiers: m.m | 0,
         pointerType: 'mouse',
-      });
+      }).catch(() => {});
+      if (type === 'mouseMoved') {
+        movesInFlight.add(sent);
+        sent.finally(() => movesInFlight.delete(sent));
+        break;
+      }
+      await sent;
+      if (type === 'mouseReleased') {
+        // A move still held when the button came up may have started a drag only now: the
+        // release is its drop, as it would be for a native drag.
+        if (S.drag) await dragTo('mouseReleased', p, m.m | 0);
+        else await setDragIntercept(false);
+      }
       break;
     }
     case 'wheel': {
@@ -512,6 +546,10 @@ async function handleInput(m) {
     }
     case 'key': {
       const key = String(m.key || ''), code = String(m.code || ''), kc = m.kc | 0, mod = m.m | 0;
+      if (S.drag) {
+        if (key === 'Escape' && m.type !== 'up') await endDrag('dragCancel');
+        return; // keys don't reach the page during a native drag either
+      }
       if (m.type === 'up') {
         await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: kc, nativeVirtualKeyCode: kc, modifiers: mod, location: m.loc | 0 });
         return;
@@ -548,6 +586,54 @@ async function handleInput(m) {
     case 'files':
       await setFiles(m);
       break;
+    case 'drop': { // files / text dragged onto the mirror from outside the browser
+      const p = await resolvePoint(m);
+      if (!p) return;
+      const items = (Array.isArray(m.items) ? m.items : [])
+        .filter((it) => it && typeof it.mimeType === 'string' && typeof it.data === 'string')
+        .slice(0, 8).map((it) => ({ mimeType: it.mimeType.slice(0, 200), data: it.data.slice(0, 1e6) }));
+      const files = Array.isArray(m.paths) ? m.paths.filter((x) => typeof x === 'string') : [];
+      const data = { items, files, dragOperationsMask: DRAG_ALL };
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await cdp('Input.dispatchDragEvent', { type, x: p.x, y: p.y, data, modifiers: m.m | 0 });
+      }
+      break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drag and drop inside the page. Left alone, a drag the viewer starts on the real tab becomes a
+// native drag: Chrome runs its own drag loop, which stalls input for a second and can leave the
+// tab stuck. Instead, while a viewer holds a button, Chrome hands us the drag when it starts
+// (Input.dragIntercepted) and we play it out ourselves: the page still gets dragstart, dragenter,
+// dragover, drop and dragend, with its own DataTransfer data. Only armed while a viewer's button
+// is down, so drags made by the person at the real tab stay native.
+const DRAG_ALL = 1 | 2 | 16; // copy | link | move
+async function setDragIntercept(on) {
+  if (S.dragIntercept === on || S.tabId === null) return;
+  S.dragIntercept = on;
+  await cdp('Input.setInterceptDrags', { enabled: on }).catch(() => {});
+}
+async function dragTo(type, p, modifiers) {
+  const d = S.drag;
+  d.at = p;
+  if (!d.entered) {
+    d.entered = true;
+    await cdp('Input.dispatchDragEvent', { type: 'dragEnter', x: p.x, y: p.y, data: d.data, modifiers });
+  }
+  await cdp('Input.dispatchDragEvent', { type: 'dragOver', x: p.x, y: p.y, data: d.data, modifiers });
+  if (type === 'mouseReleased') await endDrag('drop', modifiers);
+}
+async function endDrag(how, modifiers = 0) {
+  const d = S.drag;
+  if (!d) return;
+  S.drag = null;
+  const p = d.at || d.start;
+  try {
+    await cdp('Input.dispatchDragEvent', { type: how, x: p.x, y: p.y, data: d.data, modifiers });
+  } finally {
+    await setDragIntercept(false);
   }
 }
 
@@ -593,6 +679,8 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
   } else if (method === 'Page.fileChooserOpened') {
     S.chooser = { backendNodeId: params.backendNodeId, at: Date.now() };
     send({ t: 'chooser', vid: S.lastVid, multiple: params.mode === 'selectMultiple' });
+  } else if (method === 'Input.dragIntercepted') {
+    S.drag = { data: params.data, entered: false, at: null, start: S.lastPtr };
   } else if (method === 'Page.screencastFrame') {
     cdp('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
     onCastFrame(params);

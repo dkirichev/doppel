@@ -951,7 +951,10 @@
     if (doc.defaultView) guardNavigation(doc.defaultView);
     const o = { capture: true, passive: false };
     for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) doc.addEventListener(t, onPointer, o);
-    for (const t of ['click', 'auxclick', 'dblclick', 'submit', 'dragstart', 'drop', 'dragover']) doc.addEventListener(t, prevent, o);
+    // The viewer's own browser never runs a drag on the mirror (that would swallow the mouse
+    // events): drags happen on the real page, driven by the forwarded pointer.
+    for (const t of ['click', 'auxclick', 'dblclick', 'submit', 'dragstart', 'dragover']) doc.addEventListener(t, prevent, o);
+    doc.addEventListener('drop', onDrop, o);
     doc.addEventListener('wheel', onWheel, o);
     doc.addEventListener('keydown', onKey, o);
     doc.addEventListener('keyup', onKey, o);
@@ -981,16 +984,18 @@
   // Sent over the open WebSocket rather than fetch(): a mirrored meta CSP may block fetch.
   let uploadSeq = 0;
   const uploadWaits = new Map();
-  async function uploadFiles(files, el) {
-    if (!files || !files.length || !ws) return;
+  async function upload(files) {
     const tokens = [];
     for (const file of files) {
+      if (!ws) break;
+      let bytes;
+      try { bytes = new Uint8Array(await file.arrayBuffer()); } catch { continue; } // e.g. a folder
       const seq = ++uploadSeq;
       const head = new TextEncoder().encode(JSON.stringify({ t: 'upload', seq, name: file.name }));
-      const buf = new Uint8Array(4 + head.length + file.size);
+      const buf = new Uint8Array(4 + head.length + bytes.length);
       new DataView(buf.buffer).setUint32(0, head.length);
       buf.set(head, 4);
-      buf.set(new Uint8Array(await file.arrayBuffer()), 4 + head.length);
+      buf.set(bytes, 4 + head.length);
       const token = await new Promise((resolve) => {
         uploadWaits.set(seq, resolve);
         setTimeout(() => { if (uploadWaits.delete(seq)) resolve(null); }, 60000);
@@ -998,8 +1003,32 @@
       });
       if (token) tokens.push(token);
     }
+    return tokens;
+  }
+  async function uploadFiles(files, el) {
+    if (!files || !files.length || !ws) return;
+    const tokens = await upload(files);
     const r = el && rev.get(el);
     send({ t: 'files', tokens, f: r ? r[0].f : 0, i: r ? r[1] : 0 });
+  }
+  // Files or text dragged onto the mirror from outside (the desktop, another app or tab) are
+  // dropped on the real page at the same spot.
+  function onDrop(e) {
+    e.preventDefault();
+    const dt = e.dataTransfer;
+    if (!live() || !dt) return;
+    const w = where(e, targetOf(e));
+    const items = []; // read now: the data is only available during the event
+    for (const type of dt.types) {
+      if (type === 'Files' || items.length >= 8) continue;
+      const data = dt.getData(type);
+      if (data) items.push({ mimeType: type, data });
+    }
+    const files = [...dt.files];
+    (async () => {
+      const tokens = files.length ? await upload(files) : [];
+      if (items.length || tokens.length) send({ t: 'drop', ...w, items, tokens, m: mods(e) });
+    })();
   }
   function openChooser(multiple) {
     // A detached input: nothing is added to the mirrored DOM.

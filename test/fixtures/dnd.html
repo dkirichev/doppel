@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Drag and drop</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; }
+  #list { display: flex; gap: 12px; margin-bottom: 30px; }
+  .item { width: 120px; height: 60px; background: #cde; display: grid; place-items: center; cursor: grab; }
+  #zone { width: 400px; height: 150px; border: 3px dashed #888; display: grid; place-items: center; }
+  #zone.over { border-color: green; }
+  #slider { position: relative; width: 300px; height: 20px; background: #eee; margin-top: 30px; }
+  #knob { position: absolute; left: 0; top: 0; width: 20px; height: 20px; background: #333; }
+</style>
+</head>
+<body>
+<h1 id="dh">Drag and drop</h1>
+<div id="list">
+  <div class="item" draggable="true" id="A">A</div>
+  <div class="item" draggable="true" id="B">B</div>
+  <div class="item" draggable="true" id="C">C</div>
+</div>
+<div id="zone">Drop here</div>
+<div id="slider"><div id="knob"></div></div>
+<pre id="out"></pre>
+<script>
+  const out = document.getElementById('out');
+  const list = document.getElementById('list');
+  const zone = document.getElementById('zone');
+  const log = (s) => { out.textContent += s + '\n'; };
+  window.events = [];
+  for (const it of document.querySelectorAll('.item')) {
+    it.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', it.id); e.dataTransfer.effectAllowed = 'move'; events.push('dragstart:' + it.id); });
+    it.addEventListener('dragend', () => events.push('dragend:' + it.id));
+    it.addEventListener('dragover', (e) => { e.preventDefault(); });
+    it.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const src = document.getElementById(e.dataTransfer.getData('text/plain'));
+      if (src && src !== it) list.insertBefore(src, it.nextSibling);
+      events.push('drop-on:' + it.id);
+      document.title = [...list.children].map((c) => c.id).join('');
+    });
+  }
+  zone.addEventListener('dragenter', (e) => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); });
+  zone.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    zone.classList.remove('over');
+    const files = [...e.dataTransfer.files];
+    const t = e.dataTransfer.getData('text/plain'); // only readable during the event
+    for (const f of files) log('file ' + f.name + ' ' + (await f.text()));
+    if (t) log('text ' + t);
+  });
+  // A pointer-events drag (no HTML5 DnD): most sliders, canvases, and kanban libraries.
+  const knob = document.getElementById('knob');
+  let dragging = false;
+  knob.addEventListener('pointerdown', (e) => { dragging = true; knob.setPointerCapture(e.pointerId); });
+  knob.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const r = knob.parentElement.getBoundingClientRect();
+    knob.style.left = Math.max(0, Math.min(280, e.clientX - r.left - 10)) + 'px';
+  });
+  knob.addEventListener('pointerup', () => { dragging = false; });
+</script>
+</body>
+</html>

@@ -433,7 +433,7 @@ function onHostBinary(buf) {
   }
 }
 
-const INPUT = new Set(['ptr', 'wheel', 'key', 'text', 'val', 'scroll', 'vp', 'hist', 'nav', 'files']);
+const INPUT = new Set(['ptr', 'wheel', 'key', 'text', 'val', 'scroll', 'vp', 'hist', 'nav', 'files', 'drop']);
 
 function onViewer(ws) {
   const vid = nextVid++;
@@ -485,7 +485,7 @@ function onViewer(ws) {
     }
     if (!INPUT.has(m.t) || !host) return;
     if (m.t === 'vp') ws.vp = { t: 'vp', w: m.w | 0, h: m.h | 0 };
-    if (m.t === 'files') {
+    if (m.t === 'files' || m.t === 'drop') {
       m.paths = (Array.isArray(m.tokens) ? m.tokens : []).map((tk) => uploads.get(tk)).filter(Boolean);
       delete m.tokens;
     }

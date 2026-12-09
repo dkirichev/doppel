@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "lan": "node server.js --lan",
-    "test": "node test/e2e.mjs && REAL_WINDOW=1 node test/e2e.mjs",
+    "test": "node test/e2e.mjs && REAL_WINDOW=1 node test/e2e.mjs && node test/dnd.mjs && REAL_WINDOW=1 node test/dnd.mjs",
     "test:sites": "node test/sites.mjs",
     "demo": "node test/host.mjs"
   },
