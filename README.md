@@ -145,4 +145,4 @@ The tests use Chrome for Testing (installed by Puppeteer), which, unlike regular
 
 ## License
 
-MIT
+[MIT + No Capture License (MITNC-1.1)](LICENSE). Source-available, not OSI open source.
